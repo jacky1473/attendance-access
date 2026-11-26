@@ -138,6 +138,52 @@
       100% { box-shadow: 0 0 0 0 rgba(16, 185, 129, 0); }
     }
 
+    .down-dot {
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      background-color: #ef4444;
+      display: inline-block;
+      box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.75);
+      animation: pulse-ring-red 1.6s infinite;
+    }
+
+    @keyframes pulse-ring-red {
+      0% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.8); }
+      70% { box-shadow: 0 0 0 8px rgba(239, 68, 68, 0); }
+      100% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0); }
+    }
+
+    .checking-dot {
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      background-color: #f59e0b;
+      display: inline-block;
+    }
+
+    .upstream-down-banner {
+      background: var(--color-danger-bg);
+      border: 1px solid var(--color-danger-border);
+      border-left: 4px solid var(--color-danger);
+      border-radius: var(--radius-md);
+      color: var(--text-main);
+      box-shadow: var(--shadow-sm);
+    }
+
+    .upstream-down-icon {
+      width: 40px;
+      height: 40px;
+      border-radius: 10px;
+      background: rgba(239, 68, 68, 0.14);
+      color: var(--color-danger);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 1.15rem;
+      flex-shrink: 0;
+    }
+
     /* Update Button & Pulsing Notification Animations */
     .update-btn-pulse {
       background: linear-gradient(135deg, #f59e0b 0%, #ea580c 100%) !important;
@@ -683,17 +729,29 @@
         <div class="d-flex align-items-center gap-2 gap-sm-3">
           
           <!-- Live Server Status Badge -->
-          <div class="d-none d-md-flex align-items-center gap-2 px-3 py-1 bg-white bg-opacity-10 border border-white border-opacity-20 rounded-pill text-white small" id="navStatusBadge">
-            <span class="live-dot" id="navLiveDot"></span>
-            <span class="fw-semibold" id="navCompany">CMSAE NEW</span>
+          <div class="d-none d-md-flex align-items-center gap-2 px-3 py-1 bg-white bg-opacity-10 border border-white border-opacity-20 rounded-pill text-white small" id="navStatusBadge" style="cursor: pointer;" onclick="loadStatus(true, true)" title="Original easyWDMS Portal Status (Click to re-check)">
+            <span class="checking-dot" id="navLiveDot"></span>
+            <span class="fw-semibold" id="navCompany">Checking...</span>
             <span class="text-white-50">|</span>
-            <span class="font-monospace text-white-50 small">122.176.49.74:8082</span>
+            <span class="font-monospace text-white-50 small" id="navHost">122.176.49.74:8082</span>
           </div>
 
           <!-- Quick 1-Click Today's Attendance -->
           <button class="btn btn-sm btn-light d-flex align-items-center gap-1 shadow-sm px-2 px-sm-3 fw-medium" onclick="quickTodayAttendance()" title="Instant Today's Punches">
             <i class="fa-solid fa-bolt text-warning"></i>
             <span class="d-none d-sm-inline">Today's Live</span>
+          </button>
+
+          <!-- Employee Onboarding Modal Trigger -->
+          <button class="btn btn-sm btn-success d-flex align-items-center gap-1 shadow-sm px-2 px-sm-3 fw-medium" onclick="openOnboardingModal()" title="Onboard New Employee directly to Biometric Machines">
+            <i class="fa-solid fa-user-plus"></i>
+            <span class="d-none d-sm-inline">Onboard</span>
+          </button>
+
+          <!-- Local Devices & Failover Sync Trigger -->
+          <button class="btn btn-sm btn-outline-light d-flex align-items-center gap-1 px-2 px-sm-3" onclick="openDevicesModal()" title="Local Biometric Devices &amp; Sync Settings">
+            <i class="fa-solid fa-server"></i>
+            <span class="d-none d-md-inline">Devices &amp; Sync</span>
           </button>
 
           <!-- Update Button (Hidden by default, starts blinking when changes are pushed to GitHub!) -->
@@ -736,12 +794,73 @@
         <span><i class="fa-solid fa-clock-rotate-left text-success me-1"></i><b>Attendance:</b> Clean First-IN &amp; Last-OUT punches (Morning Shift)</span>
       </div>
       <div class="d-flex align-items-center gap-2">
-        <span class="badge bg-success bg-opacity-10 text-success border border-success border-opacity-25 py-1 px-2">
-          <i class="fa-solid fa-circle-check me-1"></i> Live API Connected
+        <span class="badge bg-secondary bg-opacity-10 text-secondary border border-secondary border-opacity-25 py-1 px-2" id="apiConnectionBadge" style="cursor: pointer;" onclick="loadStatus(true, true)" title="Click to re-check original portal connectivity">
+          <i class="fa-solid fa-spinner fa-spin me-1"></i> Checking Original Portal...
         </span>
       </div>
     </div>
 
+    <!-- Original Portal Down / Auto-Failover Alert Banner -->
+    <div class="upstream-down-banner p-3 mb-3" id="upstreamDownBanner" style="display: none;">
+      <div class="d-flex align-items-start align-items-lg-center justify-content-between flex-column flex-lg-row gap-3">
+        <div class="d-flex align-items-start gap-3">
+          <div class="upstream-down-icon">
+            <i class="fa-solid fa-arrows-split-up-and-left"></i>
+          </div>
+          <div>
+            <div class="d-flex align-items-center flex-wrap gap-2">
+              <h6 class="fw-bold mb-0" style="color: var(--color-danger-text);">Original Portal Down — Auto-Switched to Local Failover Mode</h6>
+              <span class="badge bg-danger text-white font-monospace" id="upstreamBannerHost">122.176.49.74:8082</span>
+              <span class="badge bg-success text-white" id="failoverActiveBadge"><i class="fa-solid fa-database me-1"></i>Local DB &amp; Devices Active</span>
+            </div>
+            <div class="small mt-1" id="upstreamBannerReason" style="color: var(--color-danger-text);">
+              Unable to reach the original easyWDMS server.
+            </div>
+            <div class="text-muted mt-1" style="font-size: 12px;">
+              <span id="upstreamBannerMeta">Last checked: --</span>
+              <span class="mx-1">•</span>
+              <span id="upstreamBannerLocalStats">Local DB ready for attendance reports &amp; direct biometric onboarding.</span>
+            </div>
+          </div>
+        </div>
+        <div class="d-flex align-items-center flex-wrap gap-2 flex-shrink-0">
+          <button type="button" class="btn btn-sm btn-success d-flex align-items-center gap-1 shadow-sm px-2" onclick="openOnboardingModal()">
+            <i class="fa-solid fa-user-plus"></i>
+            <span>Onboard Employee</span>
+          </button>
+          <button type="button" class="btn btn-sm btn-outline-danger d-flex align-items-center gap-1 px-2" onclick="openDevicesModal()">
+            <i class="fa-solid fa-server"></i>
+            <span>Devices / Sync</span>
+          </button>
+          <button type="button" class="btn btn-sm btn-danger d-flex align-items-center gap-2 shadow-sm px-3" id="btnRetryUpstream" onclick="loadStatus(true, true)">
+            <i class="fa-solid fa-arrows-rotate" id="retryUpstreamIcon"></i>
+            <span>Retry Original</span>
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Portal Navigation Tabs (Reports | Personnel & Door Access | Devices & Local Sync) -->
+    <ul class="nav nav-pills gap-2 mb-3 bg-body-tertiary p-2 rounded border" id="portalMainTabs">
+      <li class="nav-item">
+        <button class="nav-link active btn-sm py-1 px-3 fw-semibold" id="portalTabReports" onclick="switchPortalTab('reports')">
+          <i class="fa-solid fa-table-list me-1"></i> Attendance &amp; Reports
+        </button>
+      </li>
+      <li class="nav-item">
+        <button class="nav-link btn-sm py-1 px-3 fw-semibold" id="portalTabPersonnel" onclick="switchPortalTab('personnel')">
+          <i class="fa-solid fa-users-gear me-1"></i> Employees &amp; Door Access
+          <span class="badge bg-secondary-subtle text-secondary-emphasis ms-1" id="personnelTabBadge">0</span>
+        </button>
+      </li>
+      <li class="nav-item">
+        <button class="nav-link btn-sm py-1 px-3 fw-semibold" id="portalTabDevices" onclick="switchPortalTab('devices')">
+          <i class="fa-solid fa-server me-1"></i> Biometric Devices &amp; Local Sync
+        </button>
+      </li>
+    </ul>
+
+    <div id="tabReportsPane">
     <div class="row g-3">
 
       <!-- ==================================================== -->
@@ -1072,6 +1191,9 @@
               <div>
                 <span class="fw-bold" id="tableTitle">Attendance Records</span>
                 <span class="badge bg-secondary rounded-pill ms-2" id="recordCountBadge">0 Records</span>
+                <span class="badge bg-warning text-dark rounded-pill ms-1 d-none" id="tableSourceBadge">
+                  <i class="fa-solid fa-database me-1"></i>Local Failover DB
+                </span>
               </div>
             </div>
 
@@ -1187,6 +1309,141 @@
       </div>
 
     </div>
+    </div> <!-- /#tabReportsPane -->
+
+    <!-- ==================================================== -->
+    <!-- TAB 2: Personnel & Multi-Door Access Management      -->
+    <!-- ==================================================== -->
+    <div id="tabPersonnelPane" style="display: none;">
+      <div class="app-card">
+        <div class="app-card-header d-flex align-items-center justify-content-between flex-wrap gap-2">
+          <div class="d-flex align-items-center gap-2">
+            <i class="fa-solid fa-users-gear text-primary fs-5"></i>
+            <div>
+              <span class="fw-bold">Local Employee Directory &amp; Door Access</span>
+              <span class="badge bg-secondary rounded-pill ms-2" id="personnelCountBadge">0 Employees</span>
+            </div>
+          </div>
+          <div class="d-flex align-items-center flex-wrap gap-2">
+            <div class="input-group input-group-sm" style="width: 220px;">
+              <span class="input-group-text bg-transparent"><i class="fa-solid fa-magnifying-glass text-muted"></i></span>
+              <input type="text" id="personnelSearchInput" class="form-control" placeholder="Search code, name, dept..." oninput="renderPersonnelTable()">
+            </div>
+            <select class="form-select form-select-sm" id="personnelDoorFilter" style="width: 170px;" onchange="renderPersonnelTable()">
+              <option value="ALL">All Doors / Areas</option>
+              <option value="MAIN1">MAIN1</option>
+              <option value="MAIN 2">MAIN 2</option>
+              <option value="E & TELESALES">E &amp; TELESALES</option>
+              <option value="E & CEASED">E &amp; CEASED</option>
+              <option value="__NONE__">No Door Assigned</option>
+            </select>
+            <select class="form-select form-select-sm" id="personnelStatusFilter" style="width: 130px;" onchange="renderPersonnelTable()">
+              <option value="ALL">All Status</option>
+              <option value="Active" selected>Active Only</option>
+              <option value="Resigned">Resigned</option>
+            </select>
+            <button class="btn btn-sm btn-success fw-semibold" onclick="openOnboardingModal()">
+              <i class="fa-solid fa-user-plus me-1"></i> Onboard / Add Employee
+            </button>
+          </div>
+        </div>
+        <div class="card-body p-0">
+          <div class="table-responsive" style="max-height: 620px;">
+            <table class="table table-modern table-hover align-middle mb-0">
+              <thead>
+                <tr>
+                  <th>Emp Code</th>
+                  <th>Name &amp; Contact</th>
+                  <th>Department / Position</th>
+                  <th>Assigned Door / Area Access</th>
+                  <th>Biometrics / Card</th>
+                  <th>Role &amp; Status</th>
+                  <th class="text-end">Actions</th>
+                </tr>
+              </thead>
+              <tbody id="personnelTableBody">
+                <tr><td colspan="7" class="text-center text-muted py-4">Loading employees...</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ==================================================== -->
+    <!-- TAB 3: Biometric Devices, Areas & Local Sync         -->
+    <!-- ==================================================== -->
+    <div id="tabDevicesPane" style="display: none;">
+      <div class="app-card mb-3">
+        <div class="app-card-header d-flex align-items-center justify-content-between flex-wrap gap-2">
+          <div class="d-flex align-items-center gap-2">
+            <i class="fa-solid fa-server text-primary fs-5"></i>
+            <span class="fw-bold">Local Biometric Devices, Areas &amp; Sync Control</span>
+          </div>
+          <div class="d-flex flex-wrap gap-2">
+            <button type="button" class="btn btn-sm btn-outline-primary" onclick="triggerSync('upstream')">
+              <i class="fa-solid fa-cloud-arrow-down me-1"></i> Sync Original Portal &rarr; Local DB
+            </button>
+            <button type="button" class="btn btn-sm btn-outline-secondary" onclick="triggerSync('backfill')" title="Backfill all historical punches from Feb 2026">
+              <i class="fa-solid fa-clock-rotate-left me-1"></i> Backfill All History
+            </button>
+            <button type="button" class="btn btn-sm btn-primary" onclick="triggerSync('devices')">
+              <i class="fa-solid fa-fingerprint me-1"></i> Pull Local Devices (Port 4370)
+            </button>
+          </div>
+        </div>
+        <div class="p-3">
+          <div class="row g-2 mb-3" id="inlineLocalStatsCards"></div>
+          <div class="alert alert-light border py-2 px-3 small mb-3 d-flex align-items-center justify-content-between flex-wrap gap-2">
+            <div id="inlineSyncStatusText"><i class="fa-solid fa-database text-primary me-1"></i> Ready.</div>
+            <div class="text-muted font-monospace" style="font-size: 11px;">
+              Local ADMS Push Endpoint: <b>http://&lt;this-server-ip&gt;:8083/iclock/cdata</b>
+            </div>
+          </div>
+          <div class="table-responsive mb-3">
+            <table class="table table-sm table-bordered align-middle mb-0 small">
+              <thead class="table-light">
+                <tr>
+                  <th>Door / Machine</th>
+                  <th>Local IP</th>
+                  <th>Serial No</th>
+                  <th>Status</th>
+                  <th>Users / Logs</th>
+                  <th style="width: 140px;">Comm Key</th>
+                  <th>Device Controls</th>
+                </tr>
+              </thead>
+              <tbody id="inlineDevicesTableBody"></tbody>
+            </table>
+          </div>
+
+          <div class="p-3 rounded border" style="background: var(--bg-subtle);">
+            <div class="fw-semibold small mb-2"><i class="fa-solid fa-plus-circle text-primary me-1"></i> Add / Register New Local Biometric Device</div>
+            <form class="row g-2 align-items-end" onsubmit="addNewLocalDevice(event)">
+              <div class="col-sm-3">
+                <label class="form-label small mb-0">Door / Alias *</label>
+                <input type="text" class="form-control form-control-sm" id="newDevAlias" placeholder="e.g. WAREHOUSE" required>
+              </div>
+              <div class="col-sm-3">
+                <label class="form-label small mb-0">Local IP Address *</label>
+                <input type="text" class="form-control form-control-sm font-monospace" id="newDevIp" placeholder="192.168.12.225" required>
+              </div>
+              <div class="col-sm-2">
+                <label class="form-label small mb-0">Serial No</label>
+                <input type="text" class="form-control form-control-sm font-monospace" id="newDevSn" placeholder="Optional">
+              </div>
+              <div class="col-sm-2">
+                <label class="form-label small mb-0">Comm Key</label>
+                <input type="number" class="form-control form-control-sm font-monospace" id="newDevCommKey" value="0" min="0">
+              </div>
+              <div class="col-sm-2">
+                <button type="submit" class="btn btn-sm btn-primary w-100">Add &amp; Test</button>
+              </div>
+            </form>
+          </div>
+        </div>
+      </div>
+    </div>
   </main>
 
   <!-- Mobile Bottom Floating Action Bar (Visible only on mobile < 992px) -->
@@ -1203,6 +1460,181 @@
       <i class="fa-solid fa-file-excel"></i>
       <span>Excel</span>
     </button>
+  </div>
+
+  <!-- Employee Onboarding & Door Access Modal -->
+  <div class="modal fade" id="onboardingModal" tabindex="-1" aria-labelledby="onboardingModalLabel" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered modal-lg">
+      <div class="modal-content shadow-lg border-0" style="border-radius: var(--radius-md); overflow: hidden;">
+        <div class="modal-header border-bottom py-3" style="background: var(--bg-subtle);">
+          <div class="d-flex align-items-center gap-2">
+            <div class="brand-logo-icon" style="width: 36px; height: 36px; font-size: 1rem; background: rgba(16,185,129,0.15); color: #059669;">
+              <i class="fa-solid fa-user-plus"></i>
+            </div>
+            <div>
+              <h5 class="modal-title fw-bold fs-6 mb-0" id="onboardingModalLabel">Employee Onboarding &amp; Multi-Door Access</h5>
+              <div class="text-muted small" style="font-size: 11px;">Local DB + Direct Multi-Door Push (Works online &amp; offline)</div>
+            </div>
+          </div>
+          <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+        </div>
+        <div class="modal-body p-4">
+          <form id="onboardingForm" onsubmit="submitOnboarding(event)">
+            <div class="row g-2 mb-3">
+              <div class="col-sm-3">
+                <label class="form-label small fw-semibold">Employee Code *</label>
+                <input type="text" class="form-control form-control-sm font-monospace" id="onboardEmpCode" placeholder="e.g. 10299" required>
+              </div>
+              <div class="col-sm-5">
+                <label class="form-label small fw-semibold">First Name *</label>
+                <input type="text" class="form-control form-control-sm" id="onboardEmpName" placeholder="e.g. Rahul" maxlength="24" required>
+              </div>
+              <div class="col-sm-4">
+                <label class="form-label small fw-semibold">Last Name</label>
+                <input type="text" class="form-control form-control-sm" id="onboardEmpLastName" placeholder="e.g. Sharma" maxlength="24">
+              </div>
+              <div class="col-sm-4">
+                <label class="form-label small fw-semibold">Department</label>
+                <input type="text" class="form-control form-control-sm" id="onboardEmpDept" list="deptSuggestions" placeholder="Department">
+                <datalist id="deptSuggestions"></datalist>
+              </div>
+              <div class="col-sm-4">
+                <label class="form-label small fw-semibold">Position</label>
+                <input type="text" class="form-control form-control-sm" id="onboardEmpPos" placeholder="Position">
+              </div>
+              <div class="col-sm-4">
+                <label class="form-label small fw-semibold">RFID Card No</label>
+                <input type="text" class="form-control form-control-sm font-monospace" id="onboardEmpCard" placeholder="Optional">
+              </div>
+              <div class="col-sm-4">
+                <label class="form-label small fw-semibold">Mobile</label>
+                <input type="text" class="form-control form-control-sm" id="onboardEmpMobile" placeholder="Optional">
+              </div>
+              <div class="col-sm-4">
+                <label class="form-label small fw-semibold">Device Role</label>
+                <select class="form-select form-select-sm" id="onboardEmpRole">
+                  <option value="0" selected>Normal User</option>
+                  <option value="14">Device Admin</option>
+                </select>
+              </div>
+              <div class="col-sm-4">
+                <label class="form-label small fw-semibold">Status</label>
+                <select class="form-select form-select-sm" id="onboardEmpStatus">
+                  <option value="Active" selected>Active</option>
+                  <option value="Resigned">Resigned / Inactive</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="mb-2">
+              <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-2">
+                <label class="form-label small fw-semibold mb-0">Door / Area Access (Select jitne doors ka access dena ho) *</label>
+                <div class="btn-group btn-group-sm">
+                  <button type="button" class="btn btn-outline-secondary py-0 px-2" style="font-size:11px;" onclick="selectOnboardDoorPreset('all')">All Doors</button>
+                  <button type="button" class="btn btn-outline-secondary py-0 px-2" style="font-size:11px;" onclick="selectOnboardDoorPreset('main')">MAIN1 &amp; MAIN 2</button>
+                  <button type="button" class="btn btn-outline-secondary py-0 px-2" style="font-size:11px;" onclick="selectOnboardDoorPreset('none')">Clear</button>
+                </div>
+              </div>
+              <div class="row g-2" id="onboardMachinesList">
+                <!-- Populated dynamically -->
+              </div>
+            </div>
+
+            <div class="d-flex flex-wrap gap-3 mb-3 small">
+              <div class="form-check">
+                <input class="form-check-input" type="checkbox" id="onboardRevokeUnchecked">
+                <label class="form-check-label" for="onboardRevokeUnchecked">Revoke access from unchecked doors (remove user from unchecked machines)</label>
+              </div>
+              <div class="form-check">
+                <input class="form-check-input" type="checkbox" id="onboardSyncTemplates" checked>
+                <label class="form-check-label" for="onboardSyncTemplates">Auto-copy existing Fingerprint templates across selected doors</label>
+              </div>
+            </div>
+
+            <div class="alert alert-info py-2 px-3 small mb-3">
+              <i class="fa-solid fa-circle-info me-1"></i>
+              Save karne ke baad selected door machines par user push ho jayega — agar fingerprint pehle se kisi machine par hai toh automatically copy hoga, warna employee kisi bhi allowed machine par finger/face enroll kar sakta hai.
+            </div>
+
+            <div id="onboardResultBox" class="mb-3" style="display: none;"></div>
+
+            <div class="d-flex justify-content-end gap-2">
+              <button type="button" class="btn btn-sm btn-outline-secondary" data-bs-dismiss="modal">Close</button>
+              <button type="submit" class="btn btn-sm btn-success px-3 fw-semibold" id="btnSubmitOnboard">
+                <i class="fa-solid fa-paper-plane me-1"></i> Save &amp; Apply Door Access
+              </button>
+            </div>
+          </form>
+
+          <hr class="my-3">
+          <h6 class="fw-bold small text-muted text-uppercase mb-2"><i class="fa-solid fa-clock-rotate-left me-1"></i> Recent Onboarding &amp; Door Updates</h6>
+          <div id="onboardingHistoryList" style="max-height: 180px; overflow-y: auto;">
+            <div class="text-muted small">Loading...</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Local Devices & Failover Sync Modal -->
+  <div class="modal fade" id="devicesModal" tabindex="-1" aria-labelledby="devicesModalLabel" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered modal-xl">
+      <div class="modal-content shadow-lg border-0" style="border-radius: var(--radius-md); overflow: hidden;">
+        <div class="modal-header border-bottom py-3" style="background: var(--bg-subtle);">
+          <div class="d-flex align-items-center gap-2">
+            <div class="brand-logo-icon" style="width: 36px; height: 36px; font-size: 1rem; background: rgba(37,99,235,0.1); color: var(--brand-accent);">
+              <i class="fa-solid fa-server"></i>
+            </div>
+            <div>
+              <h5 class="modal-title fw-bold fs-6 mb-0" id="devicesModalLabel">Local Biometric Devices &amp; Failover Sync</h5>
+              <div class="text-muted small" style="font-size: 11px;">Manage Comm Key, test TCP port 4370, and sync Local Failover Database</div>
+            </div>
+          </div>
+          <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+        </div>
+        <div class="modal-body p-4">
+          <div class="row g-2 mb-3" id="localStatsCards">
+            <!-- Populated dynamically -->
+          </div>
+
+          <div class="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-3 p-2 rounded border" style="background: var(--bg-subtle);">
+            <div class="small" id="syncStatusBanner">
+              <i class="fa-solid fa-database text-primary me-1"></i> Ready to sync.
+            </div>
+            <div class="d-flex flex-wrap gap-2">
+              <button type="button" class="btn btn-sm btn-outline-primary" onclick="triggerSync('upstream')">
+                <i class="fa-solid fa-cloud-arrow-down me-1"></i> Sync from Original Portal
+              </button>
+              <button type="button" class="btn btn-sm btn-primary" onclick="triggerSync('devices')">
+                <i class="fa-solid fa-fingerprint me-1"></i> Pull from Local Devices (4370)
+              </button>
+            </div>
+          </div>
+
+          <div class="table-responsive">
+            <table class="table table-sm table-bordered align-middle mb-0 small">
+              <thead class="table-light">
+                <tr>
+                  <th>Machine</th>
+                  <th>IP Address</th>
+                  <th>Serial No</th>
+                  <th>Status</th>
+                  <th>Users / Logs</th>
+                  <th style="width: 180px;">Comm Key (Password)</th>
+                  <th>Action</th>
+                </tr>
+              </thead>
+              <tbody id="devicesTableBody">
+                <tr><td colspan="7" class="text-center text-muted py-3">Loading devices...</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <div class="text-muted mt-2" style="font-size: 11.5px;">
+            <i class="fa-solid fa-key me-1"></i> Default Comm Key <code>0</code> works automatically on <b>MAIN 2</b>, <b>E &amp; TELESALES</b>, and <b>E &amp; CEASED</b>. Agar kisi machine (jaise <b>MAIN1</b>) par connection reject ho, toh machine ke menu <b>COMM &rarr; PC Connection &rarr; Comm Key</b> check karke yahan save karein (aur <b>Standalone Comm</b> ON karein).
+          </div>
+        </div>
+      </div>
+    </div>
   </div>
 
   <!-- System Update Modal -->
@@ -1246,6 +1678,7 @@
     let filteredRecords = [];
     let currentStatusFilter = 'all'; // 'all', 'present', 'single', 'absent'
     let currentViewMode = window.innerWidth < 768 ? 'cards' : 'table';
+    let upstreamOnline = null; // null = unknown, true = connected, false = down
     
     // Pagination & Sorting state
     let currentPage = 1;
@@ -1290,6 +1723,11 @@
       setInterval(() => {
         checkSystemUpdates(false);
       }, 60000);
+
+      // Periodic check for original easyWDMS portal availability every 30 seconds
+      setInterval(() => {
+        loadStatus(false, false);
+      }, 30000);
     });
 
     // Handle screen resize to move the single form between Desktop Sidebar and Mobile Offcanvas
@@ -1483,22 +1921,111 @@
       banner.innerHTML = badges;
     }
 
+    // Update Portal & Navbar UI based on Original easyWDMS Status
+    function updateUpstreamUI(d, notifyUser = false) {
+      const prevOnline = upstreamOnline;
+      const isOnline = d && (d.status === 'connected' || d.upstream_online === true);
+      upstreamOnline = isOnline;
+
+      const navBadge = document.getElementById('navStatusBadge');
+      const navDot = document.getElementById('navLiveDot');
+      const navCompany = document.getElementById('navCompany');
+      const navHost = document.getElementById('navHost');
+      const apiBadge = document.getElementById('apiConnectionBadge');
+      const downBanner = document.getElementById('upstreamDownBanner');
+      const bannerHost = document.getElementById('upstreamBannerHost');
+      const bannerReason = document.getElementById('upstreamBannerReason');
+      const bannerMeta = document.getElementById('upstreamBannerMeta');
+
+      const hostLabel = d?.host_label || (d?.host ? d.host.replace(/^https?:\/\//, '') : '122.176.49.74:8082');
+      if (navHost) navHost.innerText = hostLabel;
+      if (bannerHost) bannerHost.innerText = hostLabel;
+
+      if (isOnline) {
+        if (navDot) {
+          navDot.className = 'live-dot';
+          navDot.style.display = 'inline-block';
+        }
+        if (navCompany) navCompany.innerText = d.company || 'CMSAE NEW';
+        if (navBadge) {
+          navBadge.classList.remove('bg-danger', 'bg-opacity-25', 'border-danger', 'border-opacity-50');
+          navBadge.classList.add('bg-white', 'bg-opacity-10', 'border-white', 'border-opacity-20');
+        }
+        if (apiBadge) {
+          apiBadge.className = 'badge bg-success bg-opacity-10 text-success border border-success border-opacity-25 py-1 px-2';
+          const latText = d.latency_ms ? ` (${d.latency_ms}ms)` : '';
+          apiBadge.innerHTML = `<i class="fa-solid fa-circle-check me-1"></i> Original Portal Connected${latText}`;
+        }
+        if (downBanner) downBanner.style.display = 'none';
+
+        if (prevOnline === false) {
+          showToast('Original easyWDMS portal is back online! Syncing data...', 'success');
+          if (allEmployees.length === 0) loadEmployees(true);
+        } else if (notifyUser) {
+          showToast('Original easyWDMS portal is online and accessible.', 'success');
+        }
+      } else {
+        if (navDot) {
+          navDot.className = 'down-dot';
+          navDot.style.display = 'inline-block';
+        }
+        if (navCompany) navCompany.innerText = 'Original Portal Down';
+        if (navBadge) {
+          navBadge.classList.remove('bg-white', 'bg-opacity-10', 'border-white', 'border-opacity-20');
+          navBadge.classList.add('bg-danger', 'bg-opacity-25', 'border-danger', 'border-opacity-50');
+        }
+        if (apiBadge) {
+          apiBadge.className = 'badge bg-danger bg-opacity-10 text-danger border border-danger border-opacity-25 py-1 px-2';
+          apiBadge.innerHTML = `<i class="fa-solid fa-triangle-exclamation me-1"></i> Original Portal Down`;
+        }
+        if (bannerReason) {
+          bannerReason.innerText = d?.error || `Original portal (${hostLabel}) is currently unreachable or down.`;
+        }
+        if (bannerMeta) {
+          const checkedStr = d?.checked_at || new Date().toLocaleTimeString();
+          const lastOnlineStr = d?.last_online_at ? ` • Last online: ${d.last_online_at}` : '';
+          bannerMeta.innerText = `Last checked: ${checkedStr}${lastOnlineStr}`;
+        }
+        const localMeta = document.getElementById('upstreamBannerLocalStats');
+        if (localMeta && d?.local_stats) {
+          const ls = d.local_stats;
+          const m1Note = ls.latest_main1_punch ? ` • MAIN1 cached till: ${ls.latest_main1_punch}` : '';
+          localMeta.innerText = `Local DB: ${ls.employees_count || 0} employees, ${(ls.transactions_count || 0).toLocaleString()} punches${m1Note} (MAIN 2 / Telesales / Ceased pull live directly).`;
+        }
+        if (downBanner) downBanner.style.display = 'block';
+
+        if (prevOnline === true) {
+          showToast('Warning: Original easyWDMS portal became unreachable!', 'danger');
+        } else if (notifyUser) {
+          showToast(d?.error || 'Original easyWDMS portal is still unreachable.', 'warning');
+        }
+      }
+    }
+
     // Load Connection Status from Backend
-    function loadStatus() {
-      fetch(`${BASE_PATH}/api/status`)
+    function loadStatus(force = false, notifyUser = false) {
+      const retryIcon = document.getElementById('retryUpstreamIcon');
+      const retryBtn = document.getElementById('btnRetryUpstream');
+      if (force && retryIcon) retryIcon.classList.add('fa-spin');
+      if (force && retryBtn) retryBtn.disabled = true;
+
+      const url = force ? `${BASE_PATH}/api/status?force=1` : `${BASE_PATH}/api/status`;
+      fetch(url)
         .then(r => r.json())
         .then(d => {
-          if (d.status === 'connected') {
-            document.getElementById('navCompany').innerText = d.company || 'CMSAE NEW';
-            document.getElementById('navLiveDot').style.display = 'inline-block';
-          } else {
-            document.getElementById('navCompany').innerText = 'Offline';
-            document.getElementById('navLiveDot').style.display = 'none';
-          }
+          updateUpstreamUI(d, notifyUser);
         })
         .catch(err => {
           console.warn('Status ping failed:', err);
-          document.getElementById('navCompany').innerText = 'Disconnected';
+          updateUpstreamUI({
+            status: 'down',
+            upstream_online: false,
+            error: 'Could not reach local attendance portal API.'
+          }, notifyUser);
+        })
+        .finally(() => {
+          if (retryIcon) retryIcon.classList.remove('fa-spin');
+          if (retryBtn) retryBtn.disabled = false;
         });
     }
 
@@ -1517,14 +2044,45 @@
               selectedEmpCode = allEmployees[0].emp_code;
             }
             renderEmployeeList();
-            if (countEl) countEl.innerHTML = `<i class="fa-solid fa-check text-success me-1"></i> ${allEmployees.length} employees`;
+            if (countEl) {
+              countEl.innerHTML = d.cached
+                ? `<i class="fa-solid fa-database text-warning me-1"></i> ${allEmployees.length} employees (cached)`
+                : `<i class="fa-solid fa-check text-success me-1"></i> ${allEmployees.length} employees`;
+            }
             updateSelectedEmpLabel();
+            renderPersonnelTable();
+            if (d.upstream_down && upstreamOnline !== false) {
+              updateUpstreamUI({ status: 'down', upstream_online: false, error: d.warning }, false);
+            }
           } else {
-            showToast('Failed to load employee list: ' + (d.error || 'Empty response'), 'danger');
+            const container = document.getElementById('empListContainer');
+            if (d.upstream_down) {
+              updateUpstreamUI({
+                status: 'down',
+                upstream_online: false,
+                host: d.host,
+                error: d.error,
+                checked_at: d.checked_at
+              }, false);
+              if (countEl) countEl.innerHTML = '<i class="fa-solid fa-plug-circle-xmark text-danger me-1"></i> Portal offline';
+              if (container) {
+                container.innerHTML = `
+                  <div class="p-3 text-center text-danger small">
+                    <i class="fa-solid fa-plug-circle-xmark mb-1 d-block fs-5"></i>
+                    Original portal is down.<br>
+                    <button type="button" class="btn btn-link btn-sm p-0 mt-1" onclick="loadStatus(true, true); loadEmployees(true);">Retry Sync</button>
+                  </div>
+                `;
+              }
+            } else {
+              if (countEl) countEl.innerHTML = '<i class="fa-solid fa-triangle-exclamation text-danger me-1"></i> Failed to load';
+              showToast('Failed to load employee list: ' + (d.error || 'Empty response'), 'danger');
+            }
           }
         })
         .catch(err => {
           console.error('Error fetching employees:', err);
+          if (countEl) countEl.innerHTML = '<i class="fa-solid fa-triangle-exclamation text-danger me-1"></i> Sync error';
           showToast('Network error loading employees: ' + err, 'danger');
         });
     }
@@ -1723,8 +2281,36 @@
       .then(res => {
         document.getElementById('loadingSpinner').style.display = 'none';
         if (!res.success) {
+          const emptyEl = document.getElementById('emptyState');
+          if (res.upstream_down) {
+            updateUpstreamUI({
+              status: 'down',
+              upstream_online: false,
+              host: res.host,
+              host_label: res.host_label,
+              error: res.error,
+              checked_at: res.checked_at
+            }, false);
+            if (emptyEl) {
+              emptyEl.innerHTML = `
+                <div class="mb-3">
+                  <i class="fa-solid fa-plug-circle-xmark fa-3x text-danger opacity-75"></i>
+                </div>
+                <h5 class="fw-bold text-danger">Original Portal Not Accessible</h5>
+                <p class="text-muted small mx-auto mb-3" style="max-width: 460px;">
+                  ${escapeHtml(res.error || 'The original easyWDMS portal is currently down or unreachable.')}
+                </p>
+                <button class="btn btn-sm btn-danger px-3" onclick="loadStatus(true, true); fetchPreview();">
+                  <i class="fa-solid fa-arrows-rotate me-1"></i> Retry Connection
+                </button>
+              `;
+              emptyEl.style.display = 'block';
+            }
+            showToast(res.error || 'Original portal is currently down.', 'danger');
+            return;
+          }
           showToast("Error: " + (res.error || "Failed to fetch attendance"), 'danger');
-          document.getElementById('emptyState').style.display = 'block';
+          if (emptyEl) emptyEl.style.display = 'block';
           return;
         }
 
@@ -1759,9 +2345,18 @@
 
         document.getElementById('tableTitle').innerText = `${empName} (${range.label})`;
 
+        const srcBadge = document.getElementById('tableSourceBadge');
+        if (srcBadge) {
+          srcBadge.classList.toggle('d-none', !res.failover);
+        }
+
         // Apply filters & render
         applyFiltersAndRender();
-        showToast(`Loaded ${processedRecords.length} records successfully`, 'success');
+        if (res.failover) {
+          showToast(`Loaded ${processedRecords.length} records from Local Failover DB`, 'warning');
+        } else {
+          showToast(`Loaded ${processedRecords.length} records successfully`, 'success');
+        }
       })
       .catch(err => {
         document.getElementById('loadingSpinner').style.display = 'none';
@@ -2107,7 +2702,7 @@
     }
 
     // Download Official Excel Report (.xlsx)
-    function downloadExcel() {
+    async function downloadExcel() {
       const range = getSelectedDateRange();
       if (!range) return;
 
@@ -2126,7 +2721,44 @@
       }
 
       showToast('Generating Excel report (.xlsx)...', 'info');
-      window.location.href = url;
+      try {
+        const res = await fetch(url, {
+          headers: { 'Accept': 'application/json' }
+        });
+        const contentType = res.headers.get('content-type') || '';
+        if (!res.ok || contentType.includes('application/json')) {
+          const errData = await res.json().catch(() => ({ error: `Export failed (HTTP ${res.status})` }));
+          if (errData.upstream_down) {
+            updateUpstreamUI({
+              status: 'down',
+              upstream_online: false,
+              host: errData.host,
+              host_label: errData.host_label,
+              error: errData.error,
+              checked_at: errData.checked_at
+            }, false);
+          }
+          showToast(errData.error || 'Failed to export Excel report', 'danger');
+          return;
+        }
+
+        const blob = await res.blob();
+        const disp = res.headers.get('content-disposition') || '';
+        const match = disp.match(/filename\*?=(?:UTF-8'')?["']?([^"';]+)["']?/i);
+        const filename = match ? decodeURIComponent(match[1]) : `attendance_${range.startDate}_${range.endDate}.xlsx`;
+
+        const blobUrl = window.URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = blobUrl;
+        a.download = filename;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        window.URL.revokeObjectURL(blobUrl);
+        showToast('Excel report downloaded successfully!', 'success');
+      } catch (err) {
+        showToast('Export error: ' + err.message, 'danger');
+      }
     }
 
     // Copy Table Data as TSV (Tab Separated Values) for Excel / WhatsApp
@@ -2557,6 +3189,563 @@
             <div class="small">${escapeHtml(err.message)}</div>
           </div>
         `;
+      }
+    }
+
+    // ==============================================================================
+    // Portal Tabs, Personnel & Door Access, and Local Devices Management
+    // ==============================================================================
+    let onboardingModalInstance = null;
+    let devicesModalInstance = null;
+    let syncPollTimer = null;
+
+    function switchPortalTab(tab) {
+      document.getElementById('tabReportsPane').style.display = tab === 'reports' ? 'block' : 'none';
+      document.getElementById('tabPersonnelPane').style.display = tab === 'personnel' ? 'block' : 'none';
+      document.getElementById('tabDevicesPane').style.display = tab === 'devices' ? 'block' : 'none';
+
+      document.getElementById('portalTabReports')?.classList.toggle('active', tab === 'reports');
+      document.getElementById('portalTabPersonnel')?.classList.toggle('active', tab === 'personnel');
+      document.getElementById('portalTabDevices')?.classList.toggle('active', tab === 'devices');
+
+      if (tab === 'personnel') renderPersonnelTable();
+      if (tab === 'devices') refreshDevicesModal();
+    }
+
+    function renderPersonnelTable() {
+      const badge = document.getElementById('personnelTabBadge');
+      if (badge) badge.innerText = allEmployees.length;
+
+      const tbody = document.getElementById('personnelTableBody');
+      if (!tbody) return;
+
+      const q = (document.getElementById('personnelSearchInput')?.value || '').toLowerCase().trim();
+      const doorFilter = document.getElementById('personnelDoorFilter')?.value || 'ALL';
+      const statusFilter = document.getElementById('personnelStatusFilter')?.value || 'ALL';
+
+      const filtered = allEmployees.filter(e => {
+        if (statusFilter !== 'ALL' && (e.status || 'Active') !== statusFilter) return false;
+        const empAreas = Array.isArray(e.areas) ? e.areas : [];
+        if (doorFilter === '__NONE__' && empAreas.length > 0) return false;
+        if (doorFilter !== 'ALL' && doorFilter !== '__NONE__') {
+          if (!empAreas.some(a => a.toUpperCase() === doorFilter.toUpperCase())) return false;
+        }
+        if (q) {
+          const match =
+            (e.emp_code || '').toLowerCase().includes(q) ||
+            (e.name || '').toLowerCase().includes(q) ||
+            (e.department || '').toLowerCase().includes(q) ||
+            (e.mobile || '').toLowerCase().includes(q);
+          if (!match) return false;
+        }
+        return true;
+      });
+
+      const countBadge = document.getElementById('personnelCountBadge');
+      if (countBadge) countBadge.innerText = `${filtered.length} of ${allEmployees.length}`;
+
+      if (filtered.length === 0) {
+        tbody.innerHTML = '<tr><td colspan="7" class="text-center text-muted py-4">No employees match the selected filters.</td></tr>';
+        return;
+      }
+
+      tbody.innerHTML = filtered.slice(0, 300).map(e => {
+        const empAreas = Array.isArray(e.areas) ? e.areas : [];
+        const doorBadges = empAreas.length > 0
+          ? empAreas.map(a => renderTerminalBadge(a)).join(' ')
+          : '<span class="badge bg-secondary-subtle text-secondary">Not Assigned</span>';
+        const bioParts = [];
+        if (e.fp_info && e.fp_info !== '-') bioParts.push(`<span class="badge bg-info-subtle text-info-emphasis">FP: ${escapeHtml(e.fp_info)}</span>`);
+        if (e.face_info && e.face_info !== '-') bioParts.push(`<span class="badge bg-primary-subtle text-primary">Face: ${escapeHtml(e.face_info)}</span>`);
+        if (e.card_no) bioParts.push(`<span class="badge bg-light text-dark border font-monospace">Card: ${escapeHtml(e.card_no)}</span>`);
+        const bioHtml = bioParts.length ? bioParts.join(' ') : '<span class="text-muted small">-</span>';
+
+        const roleBadge = Number(e.dev_privilege) === 14
+          ? '<span class="badge bg-warning-subtle text-warning-emphasis">Admin</span>'
+          : '<span class="badge bg-light text-dark border">User</span>';
+        const stBadge = (e.status || 'Active') === 'Active'
+          ? '<span class="badge bg-success-subtle text-success">Active</span>'
+          : '<span class="badge bg-danger-subtle text-danger">Resigned</span>';
+
+        return `
+          <tr>
+            <td class="font-monospace fw-bold">#${escapeHtml(e.emp_code)}</td>
+            <td>
+              <div class="fw-semibold">${escapeHtml(e.name)}</div>
+              <div class="text-muted small">${escapeHtml(e.mobile || e.email || '-')}</div>
+            </td>
+            <td>
+              <div>${escapeHtml(e.department || '-')}</div>
+              <div class="text-muted small">${escapeHtml(e.position || '-')}</div>
+            </td>
+            <td style="white-space: normal; max-width: 280px;">${doorBadges}</td>
+            <td style="white-space: normal;">${bioHtml}</td>
+            <td>${roleBadge} ${stBadge}</td>
+            <td class="text-end">
+              <button class="btn btn-sm btn-outline-primary py-0 px-2 me-1" onclick="editEmployeeDoors('${escapeHtml(e.emp_code)}')" title="Edit Profile &amp; Door Access">
+                <i class="fa-solid fa-door-open me-1"></i>Edit / Doors
+              </button>
+              <button class="btn btn-sm btn-outline-danger py-0 px-2" onclick="deleteEmployeeRecord('${escapeHtml(e.emp_code)}', '${escapeHtml(e.name)}')" title="Delete Employee">
+                <i class="fa-solid fa-trash"></i>
+              </button>
+            </td>
+          </tr>
+        `;
+      }).join('');
+    }
+
+    function openOnboardingModal(prefillEmp = null) {
+      const el = document.getElementById('onboardingModal');
+      if (!el) return;
+      if (!onboardingModalInstance) onboardingModalInstance = new bootstrap.Modal(el);
+
+      const dl = document.getElementById('deptSuggestions');
+      if (dl) {
+        const depts = [...new Set(allEmployees.map(e => e.department).filter(d => d && d !== '-'))].sort();
+        dl.innerHTML = depts.map(d => `<option value="${escapeHtml(d)}">`).join('');
+      }
+
+      document.getElementById('onboardResultBox').style.display = 'none';
+      const codeEl = document.getElementById('onboardEmpCode');
+      const firstEl = document.getElementById('onboardEmpName');
+      const lastEl = document.getElementById('onboardEmpLastName');
+      const deptEl = document.getElementById('onboardEmpDept');
+      const posEl = document.getElementById('onboardEmpPos');
+      const cardEl = document.getElementById('onboardEmpCard');
+      const mobEl = document.getElementById('onboardEmpMobile');
+      const roleEl = document.getElementById('onboardEmpRole');
+      const stEl = document.getElementById('onboardEmpStatus');
+      const revokeChk = document.getElementById('onboardRevokeUnchecked');
+
+      if (prefillEmp) {
+        document.getElementById('onboardingModalLabel').innerText = `Edit Employee & Door Access — #${prefillEmp.emp_code}`;
+        codeEl.value = prefillEmp.emp_code || '';
+        codeEl.readOnly = true;
+        firstEl.value = prefillEmp.first_name || prefillEmp.name || '';
+        lastEl.value = prefillEmp.last_name || '';
+        deptEl.value = prefillEmp.department && prefillEmp.department !== '-' ? prefillEmp.department : '';
+        posEl.value = prefillEmp.position && prefillEmp.position !== '-' ? prefillEmp.position : '';
+        cardEl.value = prefillEmp.card_no || '';
+        mobEl.value = prefillEmp.mobile || '';
+        roleEl.value = String(prefillEmp.dev_privilege || 0);
+        stEl.value = prefillEmp.status || 'Active';
+        revokeChk.checked = true;
+        loadOnboardingMachines(Array.isArray(prefillEmp.areas) ? prefillEmp.areas : []);
+      } else {
+        document.getElementById('onboardingModalLabel').innerText = 'Employee Onboarding & Multi-Door Access';
+        document.getElementById('onboardingForm').reset();
+        codeEl.readOnly = false;
+        stEl.value = 'Active';
+        revokeChk.checked = false;
+        loadOnboardingMachines(['MAIN 2']);
+      }
+
+      loadOnboardingHistory();
+      onboardingModalInstance.show();
+    }
+
+    function editEmployeeDoors(empCode) {
+      const emp = allEmployees.find(e => e.emp_code === empCode);
+      if (emp) openOnboardingModal(emp);
+    }
+
+    function selectOnboardDoorPreset(preset) {
+      document.querySelectorAll('.onboard-machine-chk').forEach(chk => {
+        const val = chk.value.toUpperCase();
+        if (preset === 'all') chk.checked = true;
+        else if (preset === 'none') chk.checked = false;
+        else if (preset === 'main') chk.checked = (val === 'MAIN1' || val === 'MAIN 2');
+      });
+    }
+
+    function loadOnboardingMachines(selectedList = ['MAIN 2']) {
+      const container = document.getElementById('onboardMachinesList');
+      if (!container) return;
+      const selectedUpper = (selectedList || []).map(x => String(x).trim().toUpperCase());
+      fetch(`${BASE_PATH}/api/devices`)
+        .then(r => r.json())
+        .then(d => {
+          if (!d.success) return;
+          container.innerHTML = d.devices.map(dev => {
+            const isOk = dev.last_status === 'online';
+            const isChecked = selectedUpper.includes(dev.alias.toUpperCase()) || selectedUpper.includes((dev.area_name || '').toUpperCase());
+            const statusBadge = isOk
+              ? '<span class="badge bg-success-subtle text-success" style="font-size:10px;">Direct TCP OK</span>'
+              : (upstreamOnline
+                ? '<span class="badge bg-info-subtle text-info-emphasis" style="font-size:10px;">Via Original Portal</span>'
+                : (dev.last_status === 'error'
+                  ? `<span class="badge bg-warning-subtle text-warning" style="font-size:10px;" title="${escapeHtml(dev.last_error || '')}">ADMS / Offline</span>`
+                  : '<span class="badge bg-secondary-subtle text-secondary" style="font-size:10px;">Untested</span>'));
+            const safeId = dev.alias.replace(/[^a-zA-Z0-9]/g, '_');
+            return `
+              <div class="col-6 col-md-3">
+                <label class="border rounded p-2 d-flex flex-column gap-1 h-100" style="cursor: pointer; background: var(--bg-subtle);">
+                  <div class="d-flex align-items-center justify-content-between">
+                    <div class="form-check mb-0">
+                      <input class="form-check-input onboard-machine-chk" type="checkbox" value="${escapeHtml(dev.alias)}" id="ob_${safeId}" ${isChecked ? 'checked' : ''}>
+                      <span class="fw-semibold small">${escapeHtml(dev.alias)}</span>
+                    </div>
+                  </div>
+                  <div class="d-flex align-items-center justify-content-between">
+                    <span class="text-muted font-monospace" style="font-size:10px;">${escapeHtml(dev.ip_address)}</span>
+                    ${statusBadge}
+                  </div>
+                </label>
+              </div>
+            `;
+          }).join('');
+        });
+    }
+
+    function loadOnboardingHistory() {
+      const box = document.getElementById('onboardingHistoryList');
+      if (!box) return;
+      fetch(`${BASE_PATH}/api/onboarding/list`)
+        .then(r => r.json())
+        .then(d => {
+          if (!d.success || !d.records || d.records.length === 0) {
+            box.innerHTML = '<div class="text-muted small">No employees onboarded from this portal yet.</div>';
+            return;
+          }
+          box.innerHTML = d.records.map(r => {
+            const resBadges = Object.entries(r.device_push_results || {}).map(([m, info]) => {
+              return info.success
+                ? `<span class="badge bg-success-subtle text-success me-1">${escapeHtml(m)}: ${escapeHtml(info.action || 'OK')}</span>`
+                : `<span class="badge bg-danger-subtle text-danger me-1" title="${escapeHtml(info.error || '')}">${escapeHtml(m)}: Failed</span>`;
+            }).join('');
+            return `
+              <div class="border rounded p-2 mb-2 d-flex justify-content-between align-items-center flex-wrap gap-2 small">
+                <div>
+                  <span class="badge bg-secondary-subtle text-secondary-emphasis font-monospace me-1">#${escapeHtml(r.emp_code)}</span>
+                  <b>${escapeHtml(r.name)}</b>
+                  <span class="text-muted ms-1">(${escapeHtml(r.department || '-')})</span>
+                  <div class="mt-1">${resBadges}</div>
+                </div>
+                <small class="text-muted">${escapeHtml(r.created_at)}</small>
+              </div>
+            `;
+          }).join('');
+        });
+    }
+
+    async function submitOnboarding(ev) {
+      ev.preventDefault();
+      const emp_code = document.getElementById('onboardEmpCode').value.trim();
+      const first_name = document.getElementById('onboardEmpName').value.trim();
+      const last_name = document.getElementById('onboardEmpLastName').value.trim();
+      const name = `${first_name} ${last_name}`.trim();
+      const department = document.getElementById('onboardEmpDept').value.trim() || '-';
+      const position = document.getElementById('onboardEmpPos').value.trim() || '-';
+      const card = document.getElementById('onboardEmpCard').value.trim();
+      const mobile = document.getElementById('onboardEmpMobile').value.trim();
+      const privilege = parseInt(document.getElementById('onboardEmpRole').value, 10) || 0;
+      const status = document.getElementById('onboardEmpStatus').value || 'Active';
+      const revoke_unchecked = document.getElementById('onboardRevokeUnchecked').checked;
+      const sync_templates = document.getElementById('onboardSyncTemplates').checked;
+      const machines = Array.from(document.querySelectorAll('.onboard-machine-chk:checked')).map(c => c.value);
+
+      if (machines.length === 0 && !revoke_unchecked) {
+        showToast('Please select at least one door/machine.', 'warning');
+        return;
+      }
+
+      const btn = document.getElementById('btnSubmitOnboard');
+      const resBox = document.getElementById('onboardResultBox');
+      btn.disabled = true;
+      btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin me-1"></i> Saving &amp; Applying Door Access...';
+
+      try {
+        const res = await fetch(`${BASE_PATH}/api/employees/save`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            emp_code, first_name, last_name, name, department, position,
+            card, mobile, privilege, status, areas: machines,
+            revoke_unchecked, sync_templates
+          })
+        });
+        const data = await res.json();
+        if (!data.success) {
+          showToast(data.error || 'Failed to save employee', 'danger');
+          return;
+        }
+
+        const pushMap = data.record?.device_push_results || {};
+        const lines = Object.entries(pushMap).map(([m, info]) => {
+          if (info.success) {
+            return `<li class="text-success"><i class="fa-solid fa-circle-check me-1"></i><b>${escapeHtml(m)}</b>: ${escapeHtml(info.message)}</li>`;
+          }
+          return `<li class="text-danger"><i class="fa-solid fa-circle-xmark me-1"></i><b>${escapeHtml(m)}</b>: ${escapeHtml(info.error)}</li>`;
+        }).join('') || '<li class="text-muted">Saved in local database.</li>';
+
+        resBox.innerHTML = `
+          <div class="alert ${data.any_device_ok ? 'alert-success' : 'alert-warning'} py-2 px-3 small mb-0">
+            <div class="fw-bold mb-1">Saved #${escapeHtml(emp_code)} (${escapeHtml(name)}) in Local DB:</div>
+            <ul class="mb-0 ps-3">${lines}</ul>
+          </div>
+        `;
+        resBox.style.display = 'block';
+
+        if (data.any_device_ok) {
+          showToast(`Employee #${emp_code} door access updated!`, 'success');
+        } else {
+          showToast('Saved in Local DB (some doors need Comm Key / online check).', 'warning');
+        }
+        loadOnboardingHistory();
+        loadEmployees(false);
+      } catch (err) {
+        showToast('Save error: ' + err.message, 'danger');
+      } finally {
+        btn.disabled = false;
+        btn.innerHTML = '<i class="fa-solid fa-paper-plane me-1"></i> Save &amp; Apply Door Access';
+      }
+    }
+
+    async function deleteEmployeeRecord(empCode, name) {
+      if (!confirm(`Remove #${empCode} (${name}) from Local DB and biometric machines?`)) return;
+      try {
+        const res = await fetch(`${BASE_PATH}/api/employees/delete`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ emp_code: empCode, remove_from_devices: true })
+        });
+        const d = await res.json();
+        if (d.success) {
+          showToast(`Removed #${empCode} (${name})`, 'success');
+          loadEmployees(false);
+        } else {
+          showToast(d.error || 'Delete failed', 'danger');
+        }
+      } catch (err) {
+        showToast('Delete error: ' + err.message, 'danger');
+      }
+    }
+
+    function openDevicesModal() {
+      const el = document.getElementById('devicesModal');
+      if (!el) return;
+      if (!devicesModalInstance) devicesModalInstance = new bootstrap.Modal(el);
+      refreshDevicesModal();
+      devicesModalInstance.show();
+    }
+
+    function refreshDevicesModal() {
+      fetch(`${BASE_PATH}/api/devices`)
+        .then(r => r.json())
+        .then(d => {
+          if (!d.success) return;
+          const ls = d.local_stats || {};
+          const ss = d.sync_status || {};
+
+          const statsHtml = `
+            <div class="col-6 col-md-3">
+              <div class="p-2 border rounded text-center">
+                <div class="text-muted" style="font-size:11px;">Local Employees</div>
+                <div class="fw-bold fs-5 text-primary">${(ls.employees_count || 0).toLocaleString()}</div>
+              </div>
+            </div>
+            <div class="col-6 col-md-3">
+              <div class="p-2 border rounded text-center">
+                <div class="text-muted" style="font-size:11px;">Cached Punches</div>
+                <div class="fw-bold fs-5 text-success">${(ls.transactions_count || 0).toLocaleString()}</div>
+              </div>
+            </div>
+            <div class="col-6 col-md-3">
+              <div class="p-2 border rounded text-center">
+                <div class="text-muted" style="font-size:11px;">Last Portal Sync</div>
+                <div class="fw-semibold small mt-1">${escapeHtml(ls.last_upstream_tx_sync || 'Not yet')}</div>
+              </div>
+            </div>
+            <div class="col-6 col-md-3">
+              <div class="p-2 border rounded text-center">
+                <div class="text-muted" style="font-size:11px;">Last Device Sync</div>
+                <div class="fw-semibold small mt-1">${escapeHtml(ls.last_device_sync || 'Not yet')}</div>
+              </div>
+            </div>
+          `;
+
+          const statsEl = document.getElementById('localStatsCards');
+          if (statsEl) statsEl.innerHTML = statsHtml;
+          const inlineStatsEl = document.getElementById('inlineLocalStatsCards');
+          if (inlineStatsEl) inlineStatsEl.innerHTML = statsHtml;
+
+          const statusHtml = ss.running
+            ? `<i class="fa-solid fa-spinner fa-spin text-primary me-1"></i> <b>Syncing:</b> ${escapeHtml(ss.message)}`
+            : `<i class="fa-solid fa-database text-primary me-1"></i> ${escapeHtml(ss.message || 'Ready')}${ls.latest_punch_time ? ` • Latest punch: <code>${escapeHtml(ls.latest_punch_time)}</code>` : ''}`;
+
+          const banner = document.getElementById('syncStatusBanner');
+          if (banner) banner.innerHTML = statusHtml;
+          const inlineBanner = document.getElementById('inlineSyncStatusText');
+          if (inlineBanner) inlineBanner.innerHTML = statusHtml;
+
+          const tbody = document.getElementById('devicesTableBody');
+          if (tbody) {
+            tbody.innerHTML = (d.devices || []).map(dev => {
+              const safeId = dev.alias.replace(/[^a-zA-Z0-9]/g, '_');
+              const stBadge = dev.last_status === 'online'
+                ? '<span class="badge bg-success">Online</span>'
+                : (dev.last_status === 'error'
+                  ? `<span class="badge bg-danger" title="${escapeHtml(dev.last_error || '')}">Error</span>`
+                  : '<span class="badge bg-secondary">Untested</span>');
+              const errNote = dev.last_status === 'error' && dev.last_error
+                ? `<div class="text-danger mt-1" style="font-size:10.5px; max-width:260px;">${escapeHtml(dev.last_error)}</div>`
+                : '';
+              return `
+                <tr>
+                  <td class="fw-bold">${escapeHtml(dev.alias)}</td>
+                  <td class="font-monospace">${escapeHtml(dev.ip_address)}</td>
+                  <td class="font-monospace">${escapeHtml(dev.sn)}</td>
+                  <td>${stBadge}${errNote}</td>
+                  <td class="font-monospace">${dev.user_count || 0} / ${(dev.record_count || 0).toLocaleString()}</td>
+                  <td>
+                    <input type="number" class="form-control form-control-sm font-monospace" id="ck_${safeId}" value="${dev.comm_key || 0}" min="0" max="999999">
+                  </td>
+                  <td>
+                    <button type="button" class="btn btn-sm btn-outline-primary" onclick="saveAndTestDevice('${escapeHtml(dev.alias)}', '${safeId}')">
+                      <i class="fa-solid fa-plug-circle-check me-1"></i> Save &amp; Test
+                    </button>
+                  </td>
+                </tr>
+              `;
+            }).join('');
+          }
+
+          const inlineTbody = document.getElementById('inlineDevicesTableBody');
+          if (inlineTbody) {
+            inlineTbody.innerHTML = (d.devices || []).map(dev => {
+              const safeId = dev.alias.replace(/[^a-zA-Z0-9]/g, '_');
+              const stBadge = dev.last_status === 'online'
+                ? '<span class="badge bg-success">Online</span>'
+                : (dev.last_status === 'error'
+                  ? `<span class="badge bg-danger" title="${escapeHtml(dev.last_error || '')}">Error</span>`
+                  : '<span class="badge bg-secondary">Untested</span>');
+              const errNote = dev.last_status === 'error' && dev.last_error
+                ? `<div class="text-danger mt-1" style="font-size:10.5px; max-width:260px;">${escapeHtml(dev.last_error)}</div>`
+                : '';
+              return `
+                <tr>
+                  <td class="fw-bold">${escapeHtml(dev.alias)}</td>
+                  <td class="font-monospace">${escapeHtml(dev.ip_address)}</td>
+                  <td class="font-monospace">${escapeHtml(dev.sn)}</td>
+                  <td>${stBadge}${errNote}</td>
+                  <td class="font-monospace">${dev.user_count || 0} / ${(dev.record_count || 0).toLocaleString()}</td>
+                  <td>
+                    <input type="number" class="form-control form-control-sm font-monospace" id="ick_${safeId}" value="${dev.comm_key || 0}" min="0" max="999999">
+                  </td>
+                  <td>
+                    <div class="d-flex flex-wrap gap-1">
+                      <button type="button" class="btn btn-sm btn-outline-primary py-0 px-2" onclick="saveAndTestDevice('${escapeHtml(dev.alias)}', '${safeId}', true)">Save &amp; Test</button>
+                      <button type="button" class="btn btn-sm btn-outline-success py-0 px-2" onclick="deviceAction('/api/devices/push-area', '${escapeHtml(dev.alias)}')">Push Door Users</button>
+                      <button type="button" class="btn btn-sm btn-outline-secondary py-0 px-2" onclick="deviceAction('/api/devices/time', '${escapeHtml(dev.alias)}')">Sync Time</button>
+                      <button type="button" class="btn btn-sm btn-outline-danger py-0 px-2" onclick="if(confirm('Restart ${escapeHtml(dev.alias)}?')) deviceAction('/api/devices/restart', '${escapeHtml(dev.alias)}')">Reboot</button>
+                    </div>
+                  </td>
+                </tr>
+              `;
+            }).join('');
+          }
+
+          if (ss.running && !syncPollTimer) {
+            syncPollTimer = setInterval(() => {
+              fetch(`${BASE_PATH}/api/sync/status`).then(r => r.json()).then(stRes => {
+                if (!stRes.sync_status?.running) {
+                  clearInterval(syncPollTimer);
+                  syncPollTimer = null;
+                  refreshDevicesModal();
+                  loadEmployees(false);
+                  loadStatus(false, false);
+                  showToast('Sync completed!', 'success');
+                } else {
+                  const txt = `<i class="fa-solid fa-spinner fa-spin text-primary me-1"></i> ${escapeHtml(stRes.sync_status.message)}`;
+                  const b = document.getElementById('syncStatusBanner');
+                  if (b) b.innerHTML = txt;
+                  const ib = document.getElementById('inlineSyncStatusText');
+                  if (ib) ib.innerHTML = txt;
+                }
+              });
+            }, 2500);
+          }
+        });
+    }
+
+    async function saveAndTestDevice(alias, safeId, fromInline = false) {
+      const ck = document.getElementById(`${fromInline ? 'ick' : 'ck'}_${safeId}`)?.value || '0';
+      showToast(`Testing connection to ${alias}...`, 'info');
+      try {
+        const res = await fetch(`${BASE_PATH}/api/devices/config`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ alias, comm_key: ck })
+        });
+        const d = await res.json();
+        if (d.success) {
+          showToast(`${alias} connected! Users: ${d.test_result?.user_count || 0}`, 'success');
+        } else {
+          showToast(d.test_result?.error || `Failed to connect to ${alias}`, 'warning');
+        }
+        refreshDevicesModal();
+      } catch (err) {
+        showToast('Device test error: ' + err.message, 'danger');
+      }
+    }
+
+    async function deviceAction(endpoint, alias) {
+      showToast(`Running action on ${alias}...`, 'info');
+      try {
+        const res = await fetch(`${BASE_PATH}${endpoint}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ alias })
+        });
+        const d = await res.json();
+        if (d.success) {
+          showToast(d.message || (d.pushed !== undefined ? `Pushed ${d.pushed} users to ${alias}` : (d.time_set ? `Clock synced on ${alias}` : 'Done!')), 'success');
+          refreshDevicesModal();
+        } else {
+          showToast(d.error || 'Action failed', 'danger');
+        }
+      } catch (err) {
+        showToast('Device action error: ' + err.message, 'danger');
+      }
+    }
+
+    async function addNewLocalDevice(ev) {
+      ev.preventDefault();
+      const alias = document.getElementById('newDevAlias').value.trim();
+      const ip_address = document.getElementById('newDevIp').value.trim();
+      const sn = document.getElementById('newDevSn').value.trim();
+      const comm_key = parseInt(document.getElementById('newDevCommKey').value || '0', 10);
+      try {
+        const res = await fetch(`${BASE_PATH}/api/devices/add`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ alias, ip_address, sn, area_name: alias, comm_key })
+        });
+        const d = await res.json();
+        if (d.success) {
+          showToast(`Added ${alias} (${ip_address})`, 'success');
+          ev.target.reset();
+          refreshDevicesModal();
+        } else {
+          showToast(d.error || 'Failed to add device', 'danger');
+        }
+      } catch (err) {
+        showToast('Add device error: ' + err.message, 'danger');
+      }
+    }
+
+    async function triggerSync(mode) {
+      try {
+        const res = await fetch(`${BASE_PATH}/api/devices/sync`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ mode, days_back: 31 })
+        });
+        const d = await res.json();
+        showToast(d.message || 'Sync started in background...', 'info');
+        refreshDevicesModal();
+      } catch (err) {
+        showToast('Sync request error: ' + err.message, 'danger');
       }
     }
   </script>

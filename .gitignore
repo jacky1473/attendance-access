@@ -22,6 +22,10 @@ ENV/
 *.csv
 /tmp/easywdms_exports/
 *.log
+data/
+*.db
+*.sqlite
+*.sqlite3
 
 # OS & Editor
 .DS_Store

@@ -7,26 +7,159 @@ Runs on port 8083, connects to easyWDMS, provides In-Out punch analytics and Exc
 import sys
 import os
 import re
+import json
 from datetime import datetime, date, timedelta
+from urllib.parse import urlparse
 from flask import Flask, render_template, request, jsonify, send_file
 import tempfile
 import subprocess
 import threading
 import time
+import requests
 
-# Add local directory and /root to sys.path
+# Add local directory first so local modules take precedence over /root
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, SCRIPT_DIR)
 sys.path.insert(0, '/root')
+sys.path.insert(0, SCRIPT_DIR)
 
 from easywdms_report import EasyWDMSClient, calculate_in_out, export_to_excel, parse_date_range, safe_emp_sort_key
+import local_engine
 
 app = Flask(__name__, template_folder=os.path.join(SCRIPT_DIR, 'templates'))
 
 # Global client and cached employees
+DEFAULT_HOST = os.environ.get('EASYWDMS_HOST', "http://122.176.49.74:8082").rstrip('/')
+UPSTREAM_CHECK_TIMEOUT = float(os.environ.get('EASYWDMS_CHECK_TIMEOUT', '4'))
+UPSTREAM_CACHE_TTL = 10  # seconds
+EMPLOYEES_CACHE_FILE = "/tmp/easywdms_employees_cache.json"
+
 client = None
 cached_employees = {}
 last_cache_time = None
+
+_upstream_lock = threading.Lock()
+_upstream_state = {
+    'checked': False,
+    'last_checked_ts': 0.0,
+    'online': False,
+    'host': DEFAULT_HOST,
+    'error': None,
+    'error_summary': None,
+    'checked_at': None,
+    'last_online_at': None,
+    'latency_ms': None
+}
+
+
+def format_host_label(host_url):
+    try:
+        parsed = urlparse(host_url)
+        return parsed.netloc or host_url
+    except Exception:
+        return host_url
+
+
+def classify_upstream_error(exc, host_url=DEFAULT_HOST):
+    host_label = format_host_label(host_url)
+    msg = str(exc)
+    low = msg.lower()
+    if isinstance(exc, requests.exceptions.Timeout) or 'timed out' in low:
+        return True, f"Original portal ({host_label}) is not responding (connection timed out).", msg
+    if isinstance(exc, (requests.exceptions.ConnectionError, ConnectionError)) or any(
+        k in low for k in ('connectionerror', 'max retries exceeded', 'failed to establish', 'name or service not known', 'no route to host', 'connection refused')
+    ):
+        if 'refused' in low:
+            return True, f"Original portal ({host_label}) refused connection (server/service may be down).", msg
+        return True, f"Original portal ({host_label}) is unreachable or down.", msg
+    return False, msg, msg
+
+
+def mark_upstream_down(summary, detail=None):
+    now_ts = time.time()
+    now_iso = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+    with _upstream_lock:
+        _upstream_state.update({
+            'checked': True,
+            'last_checked_ts': now_ts,
+            'online': False,
+            'host': DEFAULT_HOST,
+            'error': detail or summary,
+            'error_summary': summary,
+            'checked_at': now_iso,
+            'latency_ms': None
+        })
+
+
+def save_employees_disk_cache(emps):
+    if not emps:
+        return
+    try:
+        with open(EMPLOYEES_CACHE_FILE, 'w', encoding='utf-8') as f:
+            json.dump({
+                'saved_at': datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
+                'employees': emps
+            }, f)
+    except Exception:
+        pass
+
+
+def load_employees_disk_cache():
+    try:
+        if os.path.exists(EMPLOYEES_CACHE_FILE):
+            with open(EMPLOYEES_CACHE_FILE, 'r', encoding='utf-8') as f:
+                data = json.load(f)
+                emps = data.get('employees') or {}
+                if isinstance(emps, dict) and emps:
+                    return emps, data.get('saved_at')
+    except Exception:
+        pass
+    return {}, None
+
+
+def check_upstream_status(force=False):
+    """Fast live reachability check against the original easyWDMS portal."""
+    now_ts = time.time()
+    with _upstream_lock:
+        if not force and _upstream_state['checked'] and (now_ts - _upstream_state['last_checked_ts'] < UPSTREAM_CACHE_TTL):
+            return dict(_upstream_state)
+
+        host_url = DEFAULT_HOST
+        host_label = format_host_label(host_url)
+        now_iso = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+        t0 = time.time()
+
+        online = False
+        error_summary = None
+        error_detail = None
+        latency_ms = None
+
+        try:
+            resp = requests.get(f"{host_url}/login/?next=/", timeout=UPSTREAM_CHECK_TIMEOUT, allow_redirects=True)
+            latency_ms = int((time.time() - t0) * 1000)
+            if resp.status_code < 500:
+                online = True
+            else:
+                error_summary = f"Original portal ({host_label}) returned server error HTTP {resp.status_code}."
+                error_detail = f"HTTP {resp.status_code}"
+        except Exception as e:
+            _, error_summary, error_detail = classify_upstream_error(e, host_url)
+
+        _upstream_state['checked'] = True
+        _upstream_state['last_checked_ts'] = time.time()
+        _upstream_state['online'] = online
+        _upstream_state['host'] = host_url
+        _upstream_state['checked_at'] = now_iso
+        _upstream_state['latency_ms'] = latency_ms
+        if online:
+            _upstream_state['error'] = None
+            _upstream_state['error_summary'] = None
+            _upstream_state['last_online_at'] = now_iso
+        else:
+            _upstream_state['error'] = error_detail
+            _upstream_state['error_summary'] = error_summary
+
+        return dict(_upstream_state)
+
 
 def find_creds_path():
     candidates = [
@@ -43,9 +176,8 @@ def find_creds_path():
 def get_client():
     global client
     if client is None or not getattr(client, 'is_logged_in', False):
-        host = os.environ.get('EASYWDMS_HOST', "http://122.176.49.74:8082")
         creds = find_creds_path()
-        c = EasyWDMSClient(host=host, creds_path=creds)
+        c = EasyWDMSClient(host=DEFAULT_HOST, creds_path=creds)
         c.login()
         client = c
     return client
@@ -60,14 +192,21 @@ def get_cached_employees(force_refresh=False):
             if emps:
                 cached_employees = emps
                 last_cache_time = now
+                save_employees_disk_cache(emps)
+                local_engine.upsert_employees(emps, source='upstream', preserve_existing_dept=False)
         except Exception as e:
-            # Re-login and retry
+            is_down, _, _ = classify_upstream_error(e, cl.host)
+            if is_down:
+                raise
+            # Re-login and retry only for session/auth errors
             print(f"Failed to fetch employees: {e}, retrying with fresh login...")
             cl.login()
             emps = cl.get_employees()
             if emps:
                 cached_employees = emps
                 last_cache_time = now
+                save_employees_disk_cache(emps)
+                local_engine.upsert_employees(emps, source='upstream', preserve_existing_dept=False)
     return cached_employees
 
 @app.route('/')
@@ -76,37 +215,152 @@ def index():
 
 @app.route('/api/status')
 def api_status():
+    force = request.args.get('force') in ('true', '1')
+    upstream = check_upstream_status(force=force)
+    local_stats = local_engine.get_local_stats()
+
+    if not upstream['online']:
+        return jsonify({
+            'status': 'down',
+            'upstream_online': False,
+            'failover_active': True,
+            'host': upstream['host'],
+            'host_label': format_host_label(upstream['host']),
+            'company': getattr(client, 'company_name', None) or 'CMSAE NEW',
+            'error': upstream['error_summary'],
+            'details': upstream['error'],
+            'checked_at': upstream['checked_at'],
+            'last_online_at': upstream['last_online_at'],
+            'cached_employees_count': local_stats.get('employees_count', 0),
+            'local_stats': local_stats
+        })
+
     try:
         cl = get_client()
         emps = get_cached_employees()
         return jsonify({
             'status': 'connected',
+            'upstream_online': True,
+            'failover_active': False,
             'host': cl.host,
+            'host_label': format_host_label(cl.host),
             'company': cl.company_name,
             'username': cl.username,
-            'total_employees': len(emps)
+            'total_employees': len(emps),
+            'latency_ms': upstream['latency_ms'],
+            'checked_at': upstream['checked_at'],
+            'last_online_at': upstream['last_online_at'],
+            'local_stats': local_stats
         })
     except Exception as e:
+        is_down, summary, detail = classify_upstream_error(e, DEFAULT_HOST)
+        if is_down:
+            mark_upstream_down(summary, detail)
         return jsonify({
-            'status': 'error',
-            'error': str(e)
-        }), 500
+            'status': 'down' if is_down else 'error',
+            'upstream_online': not is_down,
+            'failover_active': is_down,
+            'host': DEFAULT_HOST,
+            'host_label': format_host_label(DEFAULT_HOST),
+            'company': getattr(client, 'company_name', None) or 'CMSAE NEW',
+            'error': summary,
+            'details': detail,
+            'checked_at': datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
+            'last_online_at': upstream.get('last_online_at'),
+            'local_stats': local_stats
+        })
 
 @app.route('/api/employees')
 def api_employees():
+    force_refresh = request.args.get('refresh') == 'true'
+    upstream = check_upstream_status(force=force_refresh)
+
+    def _local_emp_fallback(warning_msg=None):
+        emps = local_engine.get_local_employees()
+        if not emps and cached_employees:
+            emps = cached_employees
+        if not emps:
+            disk_emps, _ = load_employees_disk_cache()
+            if disk_emps:
+                local_engine.upsert_employees(disk_emps, source='upstream', preserve_existing_dept=True)
+                emps = disk_emps
+        if emps:
+            emp_list = sorted(list(emps.values()), key=lambda e: safe_emp_sort_key(e['emp_code']))
+            return jsonify({
+                'success': True,
+                'cached': True,
+                'failover': True,
+                'source': 'local_db',
+                'upstream_down': True,
+                'warning': warning_msg,
+                'count': len(emp_list),
+                'employees': emp_list
+            })
+        return None
+
+    if not upstream['online']:
+        resp = _local_emp_fallback(upstream['error_summary'])
+        if resp:
+            return resp
+        return jsonify({
+            'success': False,
+            'upstream_down': True,
+            'host': upstream['host'],
+            'error': upstream['error_summary'],
+            'details': upstream['error'],
+            'checked_at': upstream['checked_at']
+        }), 503
+
     try:
-        emps = get_cached_employees(force_refresh=request.args.get('refresh') == 'true')
-        emp_list = sorted(list(emps.values()), key=lambda e: safe_emp_sort_key(e['emp_code']))
+        emps = get_cached_employees(force_refresh=force_refresh)
+        local_emps = local_engine.get_local_employees()
+        merged = dict(emps)
+        # Preserve locally modified/onboarded records so door-access edits stay intact
+        for code, le in local_emps.items():
+            if le.get('source') == 'local_manual' or code not in merged:
+                merged[code] = le
+        emp_list = sorted(list(merged.values()), key=lambda e: safe_emp_sort_key(e['emp_code']))
         return jsonify({
             'success': True,
+            'cached': False,
+            'failover': False,
+            'source': 'upstream',
+            'upstream_down': False,
             'count': len(emp_list),
             'employees': emp_list
         })
     except Exception as e:
-        return jsonify({'success': False, 'error': str(e)}), 500
+        is_down, summary, detail = classify_upstream_error(e, DEFAULT_HOST)
+        if is_down:
+            mark_upstream_down(summary, detail)
+            resp = _local_emp_fallback(summary)
+            if resp:
+                return resp
+        return jsonify({
+            'success': False,
+            'upstream_down': is_down,
+            'host': DEFAULT_HOST,
+            'error': summary,
+            'details': detail
+        }), 503 if is_down else 500
 
 @app.route('/api/areas')
 def api_areas():
+    fallback_areas = [
+        {'code': 'MAIN1', 'name': 'MAIN1', 'alias': 'MAIN1', 'ip': '192.168.12.223'},
+        {'code': 'MAIN 2', 'name': 'MAIN 2', 'alias': 'MAIN 2', 'ip': '192.168.12.222'},
+        {'code': 'E & TELESALES', 'name': 'E & TELESALES', 'alias': 'E & TELESALES', 'ip': '192.168.12.224'},
+        {'code': 'E & CEASED', 'name': 'E & CEASED', 'alias': 'E & CEASED', 'ip': '192.168.12.221'}
+    ]
+    upstream = check_upstream_status()
+    if not upstream['online']:
+        return jsonify({
+            'success': True,
+            'upstream_down': True,
+            'count': len(fallback_areas),
+            'areas': fallback_areas
+        })
+
     try:
         cl = get_client()
         terminals = cl.get_terminals()
@@ -125,21 +379,80 @@ def api_areas():
         area_list = list(area_map.values())
         return jsonify({
             'success': True,
+            'upstream_down': False,
             'count': len(area_list),
             'areas': area_list
         })
-    except Exception as e:
-        fallback_areas = [
-            {'code': 'MAIN1', 'name': 'MAIN1', 'alias': 'MAIN1', 'ip': '192.168.12.223'},
-            {'code': 'MAIN 2', 'name': 'MAIN 2', 'alias': 'MAIN 2', 'ip': '192.168.12.222'},
-            {'code': 'E & TELESALES', 'name': 'E & TELESALES', 'alias': 'E & TELESALES', 'ip': '192.168.12.224'},
-            {'code': 'E & CEASED', 'name': 'E & CEASED', 'alias': 'E & CEASED', 'ip': '192.168.12.221'}
-        ]
+    except Exception:
         return jsonify({
             'success': True,
             'count': len(fallback_areas),
             'areas': fallback_areas
         })
+
+
+class UpstreamDownError(Exception):
+    def __init__(self, summary, detail=None, checked_at=None):
+        super().__init__(summary)
+        self.summary = summary
+        self.detail = detail or summary
+        self.checked_at = checked_at or datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+
+
+def _fetch_attendance_data(start_date_str, end_date_str, emp_code=None):
+    """
+    Fetch employees + transactions from original easyWDMS portal.
+    Automatically switches to Local SQLite Failover DB if the original portal is down or unreachable.
+    Returns: (company_name, emps, transactions, data_source, failover_reason)
+    """
+    upstream = check_upstream_status()
+    if upstream['online']:
+        try:
+            cl = get_client()
+            emps = get_cached_employees()
+            try:
+                transactions = cl.fetch_transactions(start_date_str, end_date_str, emp_code=emp_code)
+            except Exception as fetch_exc:
+                is_down, summary, detail = classify_upstream_error(fetch_exc, cl.host)
+                if is_down:
+                    mark_upstream_down(summary, detail)
+                    raise UpstreamDownError(summary, detail)
+                # Re-login and retry only on non-network/session errors
+                cl.login()
+                transactions = cl.fetch_transactions(start_date_str, end_date_str, emp_code=emp_code)
+
+            # Persist fetched transactions to local DB for offline resilience
+            if transactions:
+                try:
+                    local_engine.upsert_transactions(transactions, source='upstream')
+                except Exception:
+                    pass
+
+            # Merge any locally onboarded employees
+            local_emps = local_engine.get_local_employees()
+            merged_emps = dict(local_emps)
+            merged_emps.update(emps)
+            return cl.company_name, merged_emps, transactions, 'original_portal', None
+        except UpstreamDownError as ue:
+            failover_reason = ue.summary
+        except Exception as e:
+            is_down, summary, detail = classify_upstream_error(e, DEFAULT_HOST)
+            if is_down:
+                mark_upstream_down(summary, detail)
+                failover_reason = summary
+            else:
+                raise
+    else:
+        failover_reason = upstream['error_summary']
+
+    # Failover Mode: serve from Local SQLite DB
+    local_emps = local_engine.get_local_employees()
+    if not local_emps and cached_employees:
+        local_emps = cached_employees
+    local_tx = local_engine.query_local_transactions(start_date_str, end_date_str, emp_code=emp_code)
+    company_label = (getattr(client, 'company_name', None) or 'CMSAE NEW') + ' (Local Failover)'
+    return company_label, local_emps, local_tx, 'local_failover', failover_reason
+
 
 @app.route('/api/preview', methods=['POST'])
 def api_preview():
@@ -172,21 +485,15 @@ def api_preview():
         if start_date > end_date:
             return jsonify({'success': False, 'error': 'From Date cannot be after To Date'}), 400
 
-        cl = get_client()
-        emps = get_cached_employees()
+        _, emps, transactions, data_source, failover_reason = _fetch_attendance_data(
+            start_date_str, end_date_str, emp_code=emp_code
+        )
 
         single_emp = None
         if emp_code:
             single_emp = emps.get(emp_code)
             if not single_emp:
                 single_emp = {'emp_code': emp_code, 'name': f"Employee {emp_code}", 'department': '-'}
-
-        # Fetch punches with auto re-login fallback
-        try:
-            transactions = cl.fetch_transactions(start_date_str, end_date_str, emp_code=emp_code)
-        except Exception:
-            cl.login()
-            transactions = cl.fetch_transactions(start_date_str, end_date_str, emp_code=emp_code)
 
         daily_records, summary_records = calculate_in_out(
             transactions, emps, start_date, end_date, single_emp=single_emp, allowed_areas=allowed_areas
@@ -202,6 +509,10 @@ def api_preview():
 
         return jsonify({
             'success': True,
+            'data_source': data_source,
+            'failover': (data_source == 'local_failover'),
+            'failover_reason': failover_reason,
+            'local_stats': local_engine.get_local_stats(),
             'count': len(daily_records),
             'records': daily_records,
             'summary': list(summary_records.values()),
@@ -218,6 +529,7 @@ def api_preview():
 
 @app.route('/api/export')
 def api_export():
+    wants_json = 'application/json' in (request.headers.get('Accept') or '') or request.headers.get('X-Requested-With') == 'XMLHttpRequest'
     try:
         emp_code = request.args.get('emp_code')
         is_all = request.args.get('all') == 'true' or not emp_code or emp_code == 'ALL'
@@ -235,25 +547,22 @@ def api_export():
             allowed_areas = [x.strip() for x in raw_areas.split(',') if x.strip()]
 
         if not start_date_str or not end_date_str:
+            if wants_json:
+                return jsonify({'success': False, 'error': 'start_date and end_date are required'}), 400
             return "start_date and end_date are required", 400
 
         start_date = datetime.strptime(start_date_str, '%Y-%m-%d').date()
         end_date = datetime.strptime(end_date_str, '%Y-%m-%d').date()
 
-        cl = get_client()
-        emps = get_cached_employees()
+        company_name, emps, transactions, data_source, _ = _fetch_attendance_data(
+            start_date_str, end_date_str, emp_code=emp_code
+        )
 
         single_emp = None
         if emp_code:
             single_emp = emps.get(emp_code)
             if not single_emp:
                 single_emp = {'emp_code': emp_code, 'name': f"Employee {emp_code}", 'department': '-'}
-
-        try:
-            transactions = cl.fetch_transactions(start_date_str, end_date_str, emp_code=emp_code)
-        except Exception:
-            cl.login()
-            transactions = cl.fetch_transactions(start_date_str, end_date_str, emp_code=emp_code)
 
         daily_records, summary_records = calculate_in_out(
             transactions, emps, start_date, end_date, single_emp=single_emp, allowed_areas=allowed_areas
@@ -275,7 +584,7 @@ def api_export():
         machines_display = ", ".join(allowed_areas) if allowed_areas and 'ALL' not in allowed_areas else ('All Machines' if allowed_areas and 'ALL' in allowed_areas else 'MAIN1 & MAIN 2')
 
         meta_info = {
-            'company': cl.company_name,
+            'company': company_name,
             'period': f"{start_date.strftime('%d-%b-%Y')} to {end_date.strftime('%d-%b-%Y')}",
             'employee_filter': f"[{single_emp['emp_code']}] {single_emp['name']}" if single_emp else "All Employees",
             'machines': machines_display
@@ -291,7 +600,349 @@ def api_export():
         )
 
     except Exception as e:
+        if wants_json:
+            return jsonify({'success': False, 'error': str(e)}), 500
         return f"Export error: {e}", 500
+
+
+# ==============================================================================
+# Local Biometric Devices, Failover Sync & Employee Onboarding APIs
+# ==============================================================================
+@app.route('/api/devices')
+def api_devices():
+    try:
+        devices = local_engine.get_devices()
+        safe_devices = []
+        for d in devices:
+            safe_devices.append({
+                'alias': d['alias'],
+                'sn': d['sn'],
+                'ip_address': d['ip_address'],
+                'area_name': d['area_name'],
+                'comm_key': d['comm_key'],
+                'enabled': bool(d['enabled']),
+                'last_sync_at': d['last_sync_at'],
+                'last_status': d['last_status'],
+                'last_error': d['last_error'],
+                'user_count': d['user_count'],
+                'record_count': d['record_count']
+            })
+        return jsonify({
+            'success': True,
+            'devices': safe_devices,
+            'local_stats': local_engine.get_local_stats(),
+            'sync_status': local_engine.get_sync_status()
+        })
+    except Exception as e:
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+
+@app.route('/api/devices/config', methods=['POST'])
+def api_devices_config():
+    try:
+        data = request.get_json() or {}
+        alias = (data.get('alias') or '').strip()
+        if not alias:
+            return jsonify({'success': False, 'error': 'Device alias is required'}), 400
+
+        comm_key = data.get('comm_key')
+        ip_address = data.get('ip_address')
+        enabled = data.get('enabled')
+        area_name = data.get('area_name')
+        local_engine.update_device_config(
+            alias, comm_key=comm_key, ip_address=ip_address, enabled=enabled, area_name=area_name
+        )
+
+        test_result = local_engine.test_device_connection(alias)
+        return jsonify({
+            'success': test_result.get('success', False),
+            'test_result': test_result,
+            'devices': local_engine.get_devices()
+        })
+    except Exception as e:
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+
+@app.route('/api/devices/add', methods=['POST'])
+def api_devices_add():
+    try:
+        data = request.get_json() or {}
+        alias = (data.get('alias') or '').strip()
+        ip_address = (data.get('ip_address') or '').strip()
+        sn = (data.get('sn') or '').strip()
+        area_name = (data.get('area_name') or alias).strip()
+        comm_key = int(data.get('comm_key') or 0)
+        local_engine.add_device(alias=alias, sn=sn, ip_address=ip_address, area_name=area_name, comm_key=comm_key)
+        test_result = local_engine.test_device_connection(alias)
+        return jsonify({
+            'success': True,
+            'test_result': test_result,
+            'devices': local_engine.get_devices()
+        })
+    except Exception as e:
+        return jsonify({'success': False, 'error': str(e)}), 400
+
+
+@app.route('/api/devices/time', methods=['POST'])
+def api_devices_time():
+    try:
+        data = request.get_json() or {}
+        alias = (data.get('alias') or '').strip()
+        res = local_engine.sync_device_time(alias)
+        return jsonify(res)
+    except Exception as e:
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+
+@app.route('/api/devices/restart', methods=['POST'])
+def api_devices_restart():
+    try:
+        data = request.get_json() or {}
+        alias = (data.get('alias') or '').strip()
+        res = local_engine.restart_device(alias)
+        return jsonify(res)
+    except Exception as e:
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+
+@app.route('/api/devices/push-area', methods=['POST'])
+def api_devices_push_area():
+    try:
+        data = request.get_json() or {}
+        alias = (data.get('alias') or '').strip()
+        res = local_engine.push_area_employees_to_device(alias)
+        return jsonify({'success': True, **res})
+    except Exception as e:
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+
+@app.route('/api/devices/test', methods=['POST'])
+def api_devices_test():
+    try:
+        data = request.get_json() or {}
+        alias = (data.get('alias') or '').strip()
+        if alias:
+            res = local_engine.test_device_connection(alias)
+            return jsonify({'success': res.get('success', False), 'results': [res]})
+
+        results = []
+        for d in local_engine.get_devices():
+            if d['enabled']:
+                results.append(local_engine.test_device_connection(d['alias']))
+        return jsonify({'success': True, 'results': results})
+    except Exception as e:
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+
+@app.route('/api/devices/sync', methods=['POST'])
+def api_devices_sync():
+    try:
+        data = request.get_json() or {}
+        mode = (data.get('mode') or 'auto').strip()
+        days_back = int(data.get('days_back') or 31)
+        started, msg = local_engine.trigger_async_sync(
+            check_upstream_status, get_client, mode=mode, days_back=days_back
+        )
+        return jsonify({
+            'success': True,
+            'started': started,
+            'message': msg,
+            'sync_status': local_engine.get_sync_status(),
+            'local_stats': local_engine.get_local_stats()
+        })
+    except Exception as e:
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+
+@app.route('/api/sync/status')
+def api_sync_status():
+    return jsonify({
+        'success': True,
+        'sync_status': local_engine.get_sync_status(),
+        'local_stats': local_engine.get_local_stats()
+    })
+
+
+@app.route('/api/areas/manage', methods=['GET', 'POST'])
+def api_areas_manage():
+    try:
+        if request.method == 'POST':
+            data = request.get_json() or {}
+            local_engine.upsert_area(data.get('area_name'), data.get('area_code', ''))
+        return jsonify({'success': True, 'areas': local_engine.get_areas()})
+    except Exception as e:
+        return jsonify({'success': False, 'error': str(e)}), 400
+
+
+@app.route('/api/departments', methods=['GET', 'POST'])
+def api_departments():
+    try:
+        if request.method == 'POST':
+            data = request.get_json() or {}
+            local_engine.upsert_department(data.get('dept_name'), data.get('dept_code', ''))
+        return jsonify({'success': True, 'departments': local_engine.get_departments()})
+    except Exception as e:
+        return jsonify({'success': False, 'error': str(e)}), 400
+
+
+@app.route('/api/employees/save', methods=['POST'])
+def api_employees_save():
+    try:
+        data = request.get_json() or {}
+        emp_code = (data.get('emp_code') or '').strip()
+        first_name = (data.get('first_name') or '').strip()
+        last_name = (data.get('last_name') or '').strip()
+        name = (data.get('name') or '').strip()
+        if not emp_code or (not name and not first_name):
+            return jsonify({'success': False, 'error': 'Employee Code and Name are required.'}), 400
+
+        target_machines = data.get('areas')
+        if target_machines is None:
+            target_machines = data.get('machines')
+        if target_machines is None:
+            target_machines = ['MAIN 2']
+
+        up_client = None
+        try:
+            if check_upstream_status().get('online'):
+                up_client = get_client()
+        except Exception:
+            up_client = None
+
+        result = local_engine.save_employee_and_door_access(
+            emp_code=emp_code,
+            name=name,
+            first_name=first_name,
+            last_name=last_name,
+            department=(data.get('department') or '-').strip() or '-',
+            position=(data.get('position') or '-').strip() or '-',
+            card=(data.get('card_no') or data.get('card') or '').strip(),
+            mobile=(data.get('mobile') or '').strip(),
+            email=(data.get('email') or '').strip(),
+            hire_date=(data.get('hire_date') or '').strip(),
+            privilege=int(data.get('dev_privilege') if data.get('dev_privilege') is not None else (data.get('privilege') or 0)),
+            status=(data.get('status') or 'Active').strip() or 'Active',
+            target_machines=target_machines,
+            revoke_unchecked=bool(data.get('revoke_unchecked', False)),
+            sync_templates=bool(data.get('sync_templates', True)),
+            record_history=True,
+            upstream_client=up_client
+        )
+        push_results = result.get('device_push_results', {})
+        any_ok = any(v.get('success') for v in push_results.values())
+        all_ok = all(v.get('success') for v in push_results.values()) if push_results else False
+        return jsonify({
+            'success': True,
+            'all_devices_ok': all_ok,
+            'any_device_ok': any_ok,
+            'record': result
+        })
+    except Exception as e:
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+
+@app.route('/api/employees/delete', methods=['POST'])
+def api_employees_delete():
+    try:
+        data = request.get_json() or {}
+        emp_code = (data.get('emp_code') or '').strip()
+        remove_from_devices = bool(data.get('remove_from_devices', True))
+        if not emp_code:
+            return jsonify({'success': False, 'error': 'Employee Code is required.'}), 400
+        res = local_engine.delete_employee_local(emp_code, remove_from_devices=remove_from_devices)
+        return jsonify({'success': True, **res})
+    except Exception as e:
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+
+@app.route('/api/onboarding/list')
+def api_onboarding_list():
+    try:
+        history = local_engine.get_onboarding_history(limit=30)
+        return jsonify({'success': True, 'records': history})
+    except Exception as e:
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+
+@app.route('/api/onboarding/create', methods=['POST'])
+def api_onboarding_create():
+    try:
+        data = request.get_json() or {}
+        emp_code = (data.get('emp_code') or '').strip()
+        name = (data.get('name') or '').strip()
+        first_name = (data.get('first_name') or '').strip()
+        last_name = (data.get('last_name') or '').strip()
+        if not emp_code or (not name and not first_name):
+            return jsonify({'success': False, 'error': 'Employee Code and Name are required.'}), 400
+
+        target_machines = data.get('machines')
+        if target_machines is None:
+            target_machines = data.get('areas') or ['MAIN 2']
+
+        up_client = None
+        try:
+            if check_upstream_status().get('online'):
+                up_client = get_client()
+        except Exception:
+            up_client = None
+
+        result = local_engine.save_employee_and_door_access(
+            emp_code=emp_code,
+            name=name,
+            first_name=first_name,
+            last_name=last_name,
+            department=(data.get('department') or '-').strip() or '-',
+            position=(data.get('position') or '-').strip() or '-',
+            card=(data.get('card') or data.get('card_no') or '').strip(),
+            mobile=(data.get('mobile') or '').strip(),
+            email=(data.get('email') or '').strip(),
+            hire_date=(data.get('hire_date') or '').strip(),
+            privilege=int(data.get('privilege') or data.get('dev_privilege') or 0),
+            status='Active',
+            target_machines=target_machines,
+            revoke_unchecked=bool(data.get('revoke_unchecked', False)),
+            sync_templates=bool(data.get('sync_templates', True)),
+            record_history=True,
+            upstream_client=up_client
+        )
+
+        push_results = result.get('device_push_results', {})
+        any_ok = any(v.get('success') for v in push_results.values())
+        all_ok = all(v.get('success') for v in push_results.values()) if push_results else False
+
+        return jsonify({
+            'success': True,
+            'all_devices_ok': all_ok,
+            'any_device_ok': any_ok,
+            'record': result
+        })
+    except Exception as e:
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+
+# ==============================================================================
+# Local ADMS / iClock HTTP Push Listener (Standalone Local Server Mode)
+# ==============================================================================
+@app.route('/iclock/cdata', methods=['GET', 'POST'])
+def adms_cdata():
+    sn = request.args.get('SN', '')
+    if request.method == 'GET':
+        return f"GET OPTION FROM: {sn}\nStamp=0\nOpStamp=0\nPhotoStamp=0\nErrorDelay=30\nDelay=10\nTransTimes=00:00;14:05\nTransInterval=1\nTransFlag=TransData AttLog\tOpLog\tAttPhoto\tEnrollUser\tChgUser\tEnrollFP\tChgFP\tFACE\nRealtime=1\nEncrypt=0\n", 200, {'Content-Type': 'text/plain'}
+    table = request.args.get('table', '')
+    raw_body = request.get_data(as_text=True) or ''
+    return local_engine.handle_adms_cdata(sn, table, raw_body), 200, {'Content-Type': 'text/plain'}
+
+
+@app.route('/iclock/getrequest', methods=['GET'])
+def adms_getrequest():
+    sn = request.args.get('SN', '')
+    return local_engine.handle_adms_getrequest(sn), 200, {'Content-Type': 'text/plain'}
+
+
+@app.route('/iclock/devicecmd', methods=['POST'])
+def adms_devicecmd():
+    raw_body = request.get_data(as_text=True) or ''
+    return local_engine.handle_adms_devicecmd(raw_body), 200, {'Content-Type': 'text/plain'}
 
 # ==============================================================================
 # Git Version & Self-Update Engine
@@ -479,13 +1130,21 @@ def api_system_health():
     })
 
 if __name__ == '__main__':
-    # Initialize client on startup
+    local_engine.init_db()
+    # Initialize client on startup (fast check first so startup isn't delayed when upstream is down)
     try:
-        cl = get_client()
-        print(f"easyWDMS Client connected to {cl.host} ({cl.company_name})")
-        get_cached_employees()
+        upstream = check_upstream_status(force=True)
+        if upstream['online']:
+            cl = get_client()
+            print(f"easyWDMS Client connected to {cl.host} ({cl.company_name})")
+            get_cached_employees()
+        else:
+            print(f"Initial upstream warning: {upstream['error_summary']}")
     except Exception as e:
         print(f"Initial login warning: {e}")
+
+    # Start periodic background sync (upstream + local biometric devices)
+    local_engine.start_background_scheduler(check_upstream_status, get_client)
 
     # Bind address: Defaults to 0.0.0.0 (direct access) or 127.0.0.1 when behind Nginx reverse proxy
     bind_host = os.environ.get('EASYWDMS_BIND_HOST', '0.0.0.0')

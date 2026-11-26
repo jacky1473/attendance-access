@@ -245,10 +245,12 @@ class EasyWDMSClient:
             data = r.json().get('data', [])
             for item in data:
                 code = str(item.get('emp_code', '')).strip()
+                if not code:
+                    continue
                 dept = item.get('department', {})
-                dept_name = dept.get('dept_name', '-') if isinstance(dept, dict) else str(dept)
+                dept_name = dept.get('dept_name', '-') if isinstance(dept, dict) else str(dept or '-')
                 pos = item.get('position', {})
-                pos_name = pos.get('position_name', '-') if isinstance(pos, dict) else str(pos)
+                pos_name = pos.get('position_name', '-') if isinstance(pos, dict) else str(pos or '-')
 
                 first_name = (item.get('first_name') or '').strip()
                 last_name = (item.get('last_name') or '').strip()
@@ -257,11 +259,33 @@ class EasyWDMSClient:
                 else:
                     full_name = first_name
 
+                raw_areas = item.get('area') or []
+                area_names = []
+                if isinstance(raw_areas, list):
+                    for a in raw_areas:
+                        if isinstance(a, dict) and a.get('area_name'):
+                            an = str(a['area_name']).strip()
+                            if an and an not in area_names:
+                                area_names.append(an)
+                        elif isinstance(a, str) and a.strip():
+                            area_names.append(a.strip())
+
+                face_val = (item.get('vl_face') or item.get('face') or '-').strip()
                 employees[code] = {
                     'emp_code': code,
-                    'name': full_name,
+                    'name': full_name or f'Employee {code}',
+                    'first_name': first_name,
+                    'last_name': last_name if last_name != '-' else '',
                     'department': dept_name,
                     'position': pos_name,
+                    'card_no': str(item.get('card_no') or '').strip(),
+                    'mobile': str(item.get('mobile') or '').strip(),
+                    'email': str(item.get('email') or '').strip(),
+                    'hire_date': str(item.get('hire_date') or '').strip(),
+                    'dev_privilege': int(item.get('dev_privilege') or 0),
+                    'areas': area_names,
+                    'fp_info': str(item.get('fingerprint') or '-').strip(),
+                    'face_info': face_val or '-',
                     'status': 'Active'
                 }
         else:
@@ -284,15 +308,129 @@ class EasyWDMSClient:
 
                         employees[code] = {
                             'emp_code': code,
-                            'name': full_name,
+                            'name': full_name or f'Employee {code}',
+                            'first_name': first_name,
+                            'last_name': last_name if last_name != '-' else '',
                             'department': item.get('department', '-'),
                             'position': item.get('position', '-'),
+                            'card_no': '',
+                            'mobile': '',
+                            'email': '',
+                            'hire_date': '',
+                            'dev_privilege': 0,
+                            'areas': [],
+                            'fp_info': '-',
+                            'face_info': '-',
                             'status': 'Resigned'
                         }
         except Exception:
             pass
 
         return employees
+
+    def get_areas(self):
+        headers = {'X-Requested-With': 'XMLHttpRequest'}
+        r = self._request('GET', f"{self.host}/personnel/api/areas/?page_size=200", headers=headers, timeout=15)
+        if r.status_code == 200:
+            return r.json().get('data', [])
+        return []
+
+    def get_departments(self):
+        headers = {'X-Requested-With': 'XMLHttpRequest'}
+        r = self._request('GET', f"{self.host}/personnel/api/departments/?page_size=200", headers=headers, timeout=15)
+        if r.status_code == 200:
+            return r.json().get('data', [])
+        return []
+
+    def upsert_employee_upstream(self, emp_data):
+        """
+        Creates or updates an employee (including multi-door area access) on the original easyWDMS portal.
+        """
+        if not self.is_logged_in:
+            self.login()
+        csrf = self.session.cookies.get('csrftoken') or ''
+        headers = {
+            'X-Requested-With': 'XMLHttpRequest',
+            'X-CSRFToken': csrf,
+            'Referer': f"{self.host}/",
+            'Content-Type': 'application/json'
+        }
+
+        emp_code = str(emp_data.get('emp_code') or '').strip()
+        if not emp_code:
+            raise ValueError("emp_code is required")
+
+        # Resolve area names -> easyWDMS area IDs
+        area_map = {}
+        for a in self.get_areas():
+            an = (a.get('area_name') or '').strip().upper()
+            if an and a.get('id') is not None:
+                area_map[an] = a['id']
+
+        area_ids = []
+        for a_name in (emp_data.get('areas') or []):
+            aid = area_map.get(str(a_name).strip().upper())
+            if aid is not None and aid not in area_ids:
+                area_ids.append(aid)
+
+        # Resolve department & position IDs (fallback to first available)
+        dept_id = None
+        dept_target = (emp_data.get('department') or '').strip().upper()
+        depts = self.get_departments()
+        for d in depts:
+            if (d.get('dept_name') or '').strip().upper() == dept_target:
+                dept_id = d.get('id')
+                break
+        if dept_id is None and depts:
+            dept_id = depts[0].get('id')
+
+        # Check if employee already exists on original portal
+        r_find = self._request(
+            'GET', f"{self.host}/personnel/api/employees/?emp_code={urllib.parse.quote(emp_code)}",
+            headers={'X-Requested-With': 'XMLHttpRequest'}, timeout=15
+        )
+        existing = None
+        if r_find.status_code == 200:
+            for row in r_find.json().get('data', []):
+                if str(row.get('emp_code') or '').strip() == emp_code:
+                    existing = row
+                    break
+
+        payload = {
+            'emp_code': emp_code,
+            'first_name': (emp_data.get('first_name') or emp_data.get('name') or emp_code).strip(),
+            'last_name': (emp_data.get('last_name') or '').strip() or None,
+            'card_no': (emp_data.get('card_no') or '').strip() or None,
+            'mobile': (emp_data.get('mobile') or '').strip() or None,
+            'dev_privilege': int(emp_data.get('dev_privilege') or 0),
+        }
+        if area_ids:
+            payload['area'] = area_ids
+        if dept_id is not None:
+            payload['department'] = dept_id
+
+        if existing:
+            eid = existing['id']
+            r_upd = self._request(
+                'PATCH', f"{self.host}/personnel/api/employees/{eid}/",
+                json=payload, headers=headers, timeout=15
+            )
+            if r_upd.status_code in (200, 201, 202):
+                return {'success': True, 'action': 'updated', 'id': eid, 'areas_synced': area_ids}
+            return {'success': False, 'error': f"HTTP {r_upd.status_code}: {r_upd.text[:200]}"}
+        else:
+            r_new = self._request(
+                'POST', f"{self.host}/personnel/api/employees/",
+                json=payload, headers=headers, timeout=15
+            )
+            if r_new.status_code in (200, 201):
+                new_id = None
+                try:
+                    new_id = r_new.json().get('id') or r_new.json().get('data', {}).get('id')
+                except Exception:
+                    pass
+                return {'success': True, 'action': 'created', 'id': new_id, 'areas_synced': area_ids}
+            return {'success': False, 'error': f"HTTP {r_new.status_code}: {r_new.text[:200]}"}
 
     def fetch_transactions(self, start_date_str, end_date_str, emp_code=None):
         headers = {'X-Requested-With': 'XMLHttpRequest'}

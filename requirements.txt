@@ -1,3 +1,4 @@
 flask>=2.0.0
 requests>=2.25.0
 openpyxl>=3.0.0
+pyzk>=0.9
