@@ -838,6 +838,20 @@ def main():
 
     args = parser.parse_args()
 
+    # Verify portal license before running CLI export
+    script_dir = os.path.dirname(os.path.abspath(__file__))
+    if script_dir not in sys.path:
+        sys.path.insert(0, script_dir)
+    try:
+        import license_manager
+        lic = license_manager.verify_client_license(force_remote=False)
+        if not lic.get('licensed'):
+            print(f"[LICENSE LOCKED] {lic.get('message')}")
+            print(f"Machine ID: {lic.get('machine_id')} — Activate via Web Portal first.")
+            sys.exit(2)
+    except ImportError:
+        pass
+
     client = EasyWDMSClient(host=args.host, creds_path=args.creds)
     print(f"Connecting to portal {client.host}...")
     try:

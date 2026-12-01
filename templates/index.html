@@ -754,6 +754,19 @@
             <span class="d-none d-md-inline">Devices &amp; Sync</span>
           </button>
 
+          <!-- Master License Manager Button (Shown ONLY on Main Master Server) -->
+          <button class="btn btn-sm btn-warning text-dark fw-semibold d-none align-items-center gap-1 px-2 px-sm-3 shadow-sm" id="navLicenseMasterBtn" onclick="openLicenseMasterModal()" title="Manage &amp; Issue Portal License Keys">
+            <i class="fa-solid fa-key"></i>
+            <span class="d-none d-md-inline">Licenses</span>
+            <span class="badge bg-dark text-warning rounded-pill" id="navLicenseMasterCount">0</span>
+          </button>
+
+          <!-- Client License Status Badge (Shown on Licensed Cloned Servers) -->
+          <button class="btn btn-sm btn-outline-light d-none align-items-center gap-1 px-2 px-sm-3" id="navLicenseClientBtn" onclick="openClientLicenseModal()" title="License Status &amp; Verification">
+            <i class="fa-solid fa-shield-check text-info" id="navLicenseClientIcon"></i>
+            <span class="d-none d-md-inline" id="navLicenseClientText">Licensed</span>
+          </button>
+
           <!-- Update Button (Hidden by default, starts blinking when changes are pushed to GitHub!) -->
           <button class="btn btn-sm update-btn-pulse d-none align-items-center gap-2 px-2 px-sm-3 shadow" id="navUpdateBtn" onclick="openUpdateModal()" title="New Update Available! Click to apply.">
             <span class="update-live-dot"></span>
@@ -1663,6 +1676,221 @@
     </div>
   </div>
 
+  <!-- Full-Screen Client License Activation Lock Overlay -->
+  <div id="licenseLockOverlay" style="display: none; position: fixed; inset: 0; z-index: 2050; background: rgba(15, 23, 42, 0.88); backdrop-filter: blur(10px); overflow-y: auto;">
+    <div class="container min-vh-100 d-flex align-items-center justify-content-center py-4">
+      <div class="card border-0 shadow-lg w-100" style="max-width: 520px; border-radius: 16px; overflow: hidden;">
+        <div class="card-header border-0 py-4 text-center text-white" style="background: linear-gradient(135deg, #0f172a 0%, #1e3a8a 100%);">
+          <div class="mx-auto mb-2 d-flex align-items-center justify-content-center rounded-circle" style="width: 56px; height: 56px; background: rgba(255,255,255,0.14);">
+            <i class="fa-solid fa-shield-halved fa-xl text-warning"></i>
+          </div>
+          <h5 class="fw-bold mb-1">easyWDMS Portal License Required</h5>
+          <div class="small text-white-50">Cloned / Standalone Installation Verification</div>
+        </div>
+        <div class="card-body p-4">
+          <div class="alert alert-warning d-flex align-items-start gap-2 small mb-3" id="lockReasonAlert">
+            <i class="fa-solid fa-triangle-exclamation mt-1"></i>
+            <div id="lockReasonText">Activation required. Enter a valid license key issued from the Master Dashboard.</div>
+          </div>
+
+          <div class="p-3 rounded-3 mb-3 border" style="background: var(--bg-subtle);">
+            <div class="d-flex align-items-center justify-content-between mb-1">
+              <span class="small fw-semibold text-muted">THIS SERVER MACHINE ID</span>
+              <button type="button" class="btn btn-xs btn-outline-secondary py-0 px-2" style="font-size: 11px;" onclick="copyTextValue(document.getElementById('lockMachineIdText').textContent, 'Machine ID copied!')">
+                <i class="fa-regular fa-copy me-1"></i> Copy ID
+              </button>
+            </div>
+            <div class="font-monospace fw-bold fs-6 text-primary" id="lockMachineIdText">EW-............</div>
+            <div class="text-muted mt-1" style="font-size: 11px;">Share this Machine ID with the administrator if a machine-locked key is required.</div>
+          </div>
+
+          <form onsubmit="submitLicenseActivation(event)">
+            <label class="form-label small fw-semibold">Enter License Key</label>
+            <div class="input-group mb-3">
+              <span class="input-group-text"><i class="fa-solid fa-key text-warning"></i></span>
+              <input type="text" class="form-control font-monospace text-uppercase" id="lockLicenseKeyInput" placeholder="EWDM-XXXX-XXXX-XXXX-XXXX" required autocomplete="off">
+            </div>
+            <div class="d-grid gap-2">
+              <button type="submit" class="btn btn-primary fw-semibold py-2" id="btnActivateLicense">
+                <i class="fa-solid fa-unlock-keyhole me-1"></i> Verify &amp; Activate License
+              </button>
+              <button type="button" class="btn btn-outline-secondary btn-sm" id="btnReverifyLicense" onclick="reverifyLicenseFromLock()">
+                <i class="fa-solid fa-rotate me-1"></i> Re-Verify Existing Key with GitHub
+              </button>
+            </div>
+          </form>
+        </div>
+        <div class="card-footer border-top py-2 px-4 text-center text-muted" style="font-size: 11px; background: var(--bg-subtle);">
+          <i class="fa-brands fa-github me-1"></i> Verified against hashed registry (<span class="font-monospace" id="lockRepoInfo">licenses</span>)
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Master License Authority Manager Modal -->
+  <div class="modal fade" id="licenseMasterModal" tabindex="-1" aria-labelledby="licenseMasterModalLabel" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered modal-xl modal-dialog-scrollable">
+      <div class="modal-content shadow-lg border-0" style="border-radius: var(--radius-md); overflow: hidden;">
+        <div class="modal-header border-bottom py-3" style="background: var(--bg-subtle);">
+          <div class="d-flex align-items-center gap-2">
+            <div class="brand-logo-icon" style="width: 36px; height: 36px; font-size: 1rem; background: rgba(245,158,11,0.16); color: #d97706;">
+              <i class="fa-solid fa-key"></i>
+            </div>
+            <div>
+              <h5 class="modal-title fw-bold fs-6 mb-0" id="licenseMasterModalLabel">License Authority Manager (Main Server)</h5>
+              <div class="text-muted small" style="font-size: 11px;">Keys stored in local DB; only SHA-256 hashes pushed to GitHub <span class="font-monospace">licenses</span> branch</div>
+            </div>
+          </div>
+          <div class="d-flex align-items-center gap-2">
+            <button type="button" class="btn btn-sm btn-outline-primary" id="btnSyncLicensesGithub" onclick="syncLicensesToGithub()">
+              <i class="fa-brands fa-github me-1"></i> Sync to GitHub Now
+            </button>
+            <button type="button" class="btn btn-sm btn-outline-secondary" onclick="refreshLicenseMasterModal()">
+              <i class="fa-solid fa-rotate"></i>
+            </button>
+            <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+          </div>
+        </div>
+        <div class="modal-body p-4">
+          <!-- KPI & Sync Strip -->
+          <div class="row g-2 mb-3">
+            <div class="col-6 col-md-2">
+              <div class="p-2 rounded border text-center" style="background: var(--bg-subtle);">
+                <div class="text-muted" style="font-size: 11px;">Total Keys</div>
+                <div class="fw-bold fs-5" id="licStatTotal">0</div>
+              </div>
+            </div>
+            <div class="col-6 col-md-2">
+              <div class="p-2 rounded border text-center" style="background: var(--bg-subtle);">
+                <div class="text-muted" style="font-size: 11px;">Active</div>
+                <div class="fw-bold fs-5 text-success" id="licStatActive">0</div>
+              </div>
+            </div>
+            <div class="col-6 col-md-2">
+              <div class="p-2 rounded border text-center" style="background: var(--bg-subtle);">
+                <div class="text-muted" style="font-size: 11px;">Expiring &le;5d</div>
+                <div class="fw-bold fs-5 text-warning" id="licStatExpiring">0</div>
+              </div>
+            </div>
+            <div class="col-6 col-md-2">
+              <div class="p-2 rounded border text-center" style="background: var(--bg-subtle);">
+                <div class="text-muted" style="font-size: 11px;">Expired/Revoked</div>
+                <div class="fw-bold fs-5 text-danger" id="licStatInactive">0</div>
+              </div>
+            </div>
+            <div class="col-12 col-md-4">
+              <div class="p-2 rounded border h-100 d-flex flex-column justify-content-center" style="background: var(--bg-subtle);">
+                <div class="small fw-semibold" id="licGithubSyncBadge"><i class="fa-brands fa-github me-1"></i> GitHub Sync: Checking...</div>
+                <div class="text-muted text-truncate" style="font-size: 11px;" id="licGithubSyncDetail">--</div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Newly Created Key Highlight Banner -->
+          <div class="alert alert-success d-none align-items-center justify-content-between flex-wrap gap-2 mb-3" id="newGeneratedKeyBanner">
+            <div>
+              <div class="small fw-bold text-uppercase"><i class="fa-solid fa-circle-check me-1"></i> New License Key Generated &amp; Pushed</div>
+              <div class="font-monospace fs-5 fw-bold mt-1" id="newGeneratedKeyValue">EWDM-....</div>
+              <div class="small text-muted" id="newGeneratedKeyMeta">--</div>
+            </div>
+            <button type="button" class="btn btn-sm btn-success fw-semibold" onclick="copyTextValue(document.getElementById('newGeneratedKeyValue').textContent, 'License Key copied!')">
+              <i class="fa-regular fa-copy me-1"></i> Copy License Key
+            </button>
+          </div>
+
+          <!-- Generate Key Form -->
+          <div class="card border mb-4" style="background: var(--bg-subtle);">
+            <div class="card-body p-3">
+              <div class="fw-bold small text-uppercase text-muted mb-2"><i class="fa-solid fa-plus-circle text-primary me-1"></i> Issue New License Key</div>
+              <form class="row g-2 align-items-end" onsubmit="createNewLicense(event)">
+                <div class="col-12 col-md-3">
+                  <label class="form-label small mb-1">Client / Server Name *</label>
+                  <input type="text" class="form-control form-control-sm" id="newLicClientName" placeholder="e.g. Branch Office" required>
+                </div>
+                <div class="col-6 col-md-2">
+                  <label class="form-label small mb-1">Validity (Days)</label>
+                  <input type="number" class="form-control form-control-sm" id="newLicDays" value="30" min="1" max="3650" required>
+                </div>
+                <div class="col-6 col-md-2">
+                  <label class="form-label small mb-1">Quick Preset</label>
+                  <select class="form-select form-select-sm" onchange="if(this.value) document.getElementById('newLicDays').value=this.value;">
+                    <option value="30" selected>30 Days (Default)</option>
+                    <option value="7">7 Days (Trial)</option>
+                    <option value="15">15 Days</option>
+                    <option value="90">90 Days (3 Mo)</option>
+                    <option value="180">180 Days (6 Mo)</option>
+                    <option value="365">365 Days (1 Yr)</option>
+                  </select>
+                </div>
+                <div class="col-12 col-md-3">
+                  <label class="form-label small mb-1">Lock Machine ID (Optional)</label>
+                  <input type="text" class="form-control form-control-sm font-monospace text-uppercase" id="newLicMachineId" placeholder="EW-XXXXXXXXXXXX (blank = any)">
+                </div>
+                <div class="col-12 col-md-2 d-grid">
+                  <button type="submit" class="btn btn-sm btn-primary fw-semibold" id="btnCreateLicense">
+                    <i class="fa-solid fa-wand-magic-sparkles me-1"></i> Generate Key
+                  </button>
+                </div>
+                <div class="col-12">
+                  <input type="text" class="form-control form-control-sm" id="newLicNotes" placeholder="Optional notes (e.g. contact, deployment server IP...)">
+                </div>
+              </form>
+            </div>
+          </div>
+
+          <!-- Issued Licenses Table -->
+          <div class="d-flex align-items-center justify-content-between mb-2 flex-wrap gap-2">
+            <div class="fw-bold small text-uppercase text-muted">Issued License Keys (Local Master DB)</div>
+            <input type="text" class="form-control form-control-sm" style="max-width: 240px;" id="licSearchInput" placeholder="Search client, key, machine ID..." oninput="renderMasterLicensesTable()">
+          </div>
+          <div class="table-responsive border rounded">
+            <table class="table table-sm table-hover align-middle mb-0" style="font-size: 13px;">
+              <thead class="table-light">
+                <tr>
+                  <th>Client / Notes</th>
+                  <th>License Key</th>
+                  <th>Machine Lock</th>
+                  <th>Expires (UTC)</th>
+                  <th>Status</th>
+                  <th class="text-end">Actions</th>
+                </tr>
+              </thead>
+              <tbody id="masterLicensesTableBody">
+                <tr><td colspan="6" class="text-center text-muted py-4">Loading licenses...</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Client License Info Modal -->
+  <div class="modal fade" id="licenseClientInfoModal" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered">
+      <div class="modal-content shadow-lg border-0" style="border-radius: var(--radius-md); overflow: hidden;">
+        <div class="modal-header border-bottom py-3" style="background: var(--bg-subtle);">
+          <h5 class="modal-title fw-bold fs-6 mb-0"><i class="fa-solid fa-shield-check text-success me-2"></i>Portal License Information</h5>
+          <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+        </div>
+        <div class="modal-body p-4" id="licenseClientInfoBody">
+          Loading...
+        </div>
+        <div class="modal-footer border-top py-2 px-3 justify-content-between" style="background: var(--bg-subtle);">
+          <button type="button" class="btn btn-sm btn-outline-danger" onclick="deactivateClientKey()">
+            <i class="fa-solid fa-right-from-bracket me-1"></i> Switch / Deactivate Key
+          </button>
+          <div class="d-flex gap-2">
+            <button type="button" class="btn btn-sm btn-primary" onclick="reverifyClientKeyNow()">
+              <i class="fa-solid fa-rotate me-1"></i> Re-Verify Now
+            </button>
+            <button type="button" class="btn btn-sm btn-secondary" data-bs-dismiss="modal">Close</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- Floating Toast Notifications -->
   <div class="app-toast-container" id="toastContainer"></div>
 
@@ -1691,19 +1919,28 @@
       ? window.location.pathname.slice(0, -1) 
       : window.location.pathname;
 
+    // License state
+    let currentLicenseState = null;
+    let dashboardBootstrapped = false;
+    let masterLicensesList = [];
+
     // Initialization
-    document.addEventListener('DOMContentLoaded', () => {
+    document.addEventListener('DOMContentLoaded', async () => {
       initTheme();
       repositionFilterForm();
       initDates();
-      loadStatus();
-      loadEmployees();
       syncAreaCheckboxesUI();
 
       // Set initial view toggle button
       if (currentViewMode === 'cards') {
         document.getElementById('btnViewTable')?.classList.remove('active');
         document.getElementById('btnViewCards')?.classList.add('active');
+      }
+
+      // Check license before loading dashboard data
+      const allowed = await checkLicenseStatus(false);
+      if (allowed) {
+        bootstrapDashboardData();
       }
 
       // Check if system was just updated
@@ -1726,9 +1963,23 @@
 
       // Periodic check for original easyWDMS portal availability every 30 seconds
       setInterval(() => {
-        loadStatus(false, false);
+        if (currentLicenseState && currentLicenseState.licensed) {
+          loadStatus(false, false);
+        }
       }, 30000);
+
+      // Periodic check for license validity every 5 minutes
+      setInterval(() => {
+        checkLicenseStatus(false);
+      }, 300000);
     });
+
+    function bootstrapDashboardData() {
+      if (dashboardBootstrapped) return;
+      dashboardBootstrapped = true;
+      loadStatus();
+      loadEmployees();
+    }
 
     // Handle screen resize to move the single form between Desktop Sidebar and Mobile Offcanvas
     function repositionFilterForm() {
@@ -3370,7 +3621,11 @@
             const isOk = dev.last_status === 'online';
             const isChecked = selectedUpper.includes(dev.alias.toUpperCase()) || selectedUpper.includes((dev.area_name || '').toUpperCase());
             const statusBadge = isOk
-              ? '<span class="badge bg-success-subtle text-success" style="font-size:10px;">Direct TCP OK</span>'
+              ? (dev.comm_mode === 'adms_upstream'
+                ? '<span class="badge bg-info-subtle text-info-emphasis" style="font-size:10px;">Via Original Portal</span>'
+                : (dev.comm_mode === 'adms_local'
+                  ? '<span class="badge bg-primary-subtle text-primary" style="font-size:10px;">Local ADMS OK</span>'
+                  : '<span class="badge bg-success-subtle text-success" style="font-size:10px;">Direct TCP OK</span>'))
               : (upstreamOnline
                 ? '<span class="badge bg-info-subtle text-info-emphasis" style="font-size:10px;">Via Original Portal</span>'
                 : (dev.last_status === 'error'
@@ -3578,24 +3833,37 @@
           const inlineBanner = document.getElementById('inlineSyncStatusText');
           if (inlineBanner) inlineBanner.innerHTML = statusHtml;
 
+          const renderDeviceStatus = (dev) => {
+            if (dev.last_status === 'online') {
+              const modeTag = dev.comm_mode === 'adms_upstream'
+                ? '<span class="badge bg-info-subtle text-info-emphasis border border-info-subtle ms-1" style="font-size:10px;">Original ADMS</span>'
+                : (dev.comm_mode === 'adms_local'
+                  ? '<span class="badge bg-primary-subtle text-primary border border-primary-subtle ms-1" style="font-size:10px;">Local ADMS</span>'
+                  : '<span class="badge bg-success-subtle text-success border border-success-subtle ms-1" style="font-size:10px;">Direct TCP</span>');
+              const note = dev.status_note
+                ? `<div class="text-muted mt-1" style="font-size:10.5px; max-width:260px;">${escapeHtml(dev.status_note)}</div>`
+                : '';
+              return `<span class="badge bg-success">Online</span>${modeTag}${note}`;
+            }
+            if (dev.last_status === 'error') {
+              const errNote = dev.last_error
+                ? `<div class="text-danger mt-1" style="font-size:10.5px; max-width:260px;">${escapeHtml(dev.last_error)}</div>`
+                : '';
+              return `<span class="badge bg-danger" title="${escapeHtml(dev.last_error || '')}">Error</span>${errNote}`;
+            }
+            return '<span class="badge bg-secondary">Untested</span>';
+          };
+
           const tbody = document.getElementById('devicesTableBody');
           if (tbody) {
             tbody.innerHTML = (d.devices || []).map(dev => {
               const safeId = dev.alias.replace(/[^a-zA-Z0-9]/g, '_');
-              const stBadge = dev.last_status === 'online'
-                ? '<span class="badge bg-success">Online</span>'
-                : (dev.last_status === 'error'
-                  ? `<span class="badge bg-danger" title="${escapeHtml(dev.last_error || '')}">Error</span>`
-                  : '<span class="badge bg-secondary">Untested</span>');
-              const errNote = dev.last_status === 'error' && dev.last_error
-                ? `<div class="text-danger mt-1" style="font-size:10.5px; max-width:260px;">${escapeHtml(dev.last_error)}</div>`
-                : '';
               return `
                 <tr>
                   <td class="fw-bold">${escapeHtml(dev.alias)}</td>
                   <td class="font-monospace">${escapeHtml(dev.ip_address)}</td>
                   <td class="font-monospace">${escapeHtml(dev.sn)}</td>
-                  <td>${stBadge}${errNote}</td>
+                  <td>${renderDeviceStatus(dev)}</td>
                   <td class="font-monospace">${dev.user_count || 0} / ${(dev.record_count || 0).toLocaleString()}</td>
                   <td>
                     <input type="number" class="form-control form-control-sm font-monospace" id="ck_${safeId}" value="${dev.comm_key || 0}" min="0" max="999999">
@@ -3614,20 +3882,12 @@
           if (inlineTbody) {
             inlineTbody.innerHTML = (d.devices || []).map(dev => {
               const safeId = dev.alias.replace(/[^a-zA-Z0-9]/g, '_');
-              const stBadge = dev.last_status === 'online'
-                ? '<span class="badge bg-success">Online</span>'
-                : (dev.last_status === 'error'
-                  ? `<span class="badge bg-danger" title="${escapeHtml(dev.last_error || '')}">Error</span>`
-                  : '<span class="badge bg-secondary">Untested</span>');
-              const errNote = dev.last_status === 'error' && dev.last_error
-                ? `<div class="text-danger mt-1" style="font-size:10.5px; max-width:260px;">${escapeHtml(dev.last_error)}</div>`
-                : '';
               return `
                 <tr>
                   <td class="fw-bold">${escapeHtml(dev.alias)}</td>
                   <td class="font-monospace">${escapeHtml(dev.ip_address)}</td>
                   <td class="font-monospace">${escapeHtml(dev.sn)}</td>
-                  <td>${stBadge}${errNote}</td>
+                  <td>${renderDeviceStatus(dev)}</td>
                   <td class="font-monospace">${dev.user_count || 0} / ${(dev.record_count || 0).toLocaleString()}</td>
                   <td>
                     <input type="number" class="form-control form-control-sm font-monospace" id="ick_${safeId}" value="${dev.comm_key || 0}" min="0" max="999999">
@@ -3679,7 +3939,7 @@
         });
         const d = await res.json();
         if (d.success) {
-          showToast(`${alias} connected! Users: ${d.test_result?.user_count || 0}`, 'success');
+          showToast(d.test_result?.message || `${alias} connected! Users: ${d.test_result?.user_count || 0}`, 'success');
         } else {
           showToast(d.test_result?.error || `Failed to connect to ${alias}`, 'warning');
         }
@@ -3746,6 +4006,491 @@
         refreshDevicesModal();
       } catch (err) {
         showToast('Sync request error: ' + err.message, 'danger');
+      }
+    }
+
+    // =========================================================================
+    // Security License Authority & Client Activation JS
+    // =========================================================================
+    function copyTextValue(text, msg = 'Copied to clipboard!') {
+      if (!text) return;
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(() => showToast(msg, 'success')).catch(() => fallbackCopyText(text, msg));
+      } else {
+        fallbackCopyText(text, msg);
+      }
+    }
+
+    function fallbackCopyText(text, msg) {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      try {
+        document.execCommand('copy');
+        showToast(msg, 'success');
+      } catch (e) {
+        showToast('Copy failed, please select manually.', 'warning');
+      }
+      document.body.removeChild(ta);
+    }
+
+    async function checkLicenseStatus(force = false) {
+      try {
+        const res = await fetch(`${BASE_PATH}/api/license/status${force ? '?force=1' : ''}`);
+        const d = await res.json();
+        if (d.success && d.license) {
+          applyLicenseUIState(d.license, d.summary || null);
+          return Boolean(d.license.licensed);
+        }
+      } catch (err) {
+        console.warn('License status check failed:', err);
+      }
+      return false;
+    }
+
+    function applyLicenseUIState(lic, summary = null) {
+      currentLicenseState = lic;
+      const overlay = document.getElementById('licenseLockOverlay');
+      const masterBtn = document.getElementById('navLicenseMasterBtn');
+      const masterCount = document.getElementById('navLicenseMasterCount');
+      const clientBtn = document.getElementById('navLicenseClientBtn');
+      const clientText = document.getElementById('navLicenseClientText');
+      const clientIcon = document.getElementById('navLicenseClientIcon');
+
+      if (lic.mode === 'master') {
+        if (overlay) overlay.style.display = 'none';
+        if (masterBtn) masterBtn.classList.remove('d-none'), masterBtn.classList.add('d-flex');
+        if (clientBtn) clientBtn.classList.add('d-none'), clientBtn.classList.remove('d-flex');
+        if (masterCount && summary) masterCount.textContent = summary.active || 0;
+        return;
+      }
+
+      // Client mode
+      if (masterBtn) masterBtn.classList.add('d-none'), masterBtn.classList.remove('d-flex');
+
+      if (lic.licensed) {
+        if (overlay) overlay.style.display = 'none';
+        if (clientBtn) {
+          clientBtn.classList.remove('d-none', 'btn-outline-warning', 'btn-outline-light');
+          clientBtn.classList.add('d-flex', lic.expiring_soon ? 'btn-outline-warning' : 'btn-outline-light');
+        }
+        if (clientIcon) {
+          clientIcon.className = lic.offline_grace
+            ? 'fa-solid fa-cloud-exclamation text-warning'
+            : (lic.expiring_soon ? 'fa-solid fa-clock text-warning' : 'fa-solid fa-shield-check text-info');
+        }
+        if (clientText) {
+          const days = lic.days_remaining ?? 0;
+          clientText.textContent = lic.offline_grace
+            ? `Grace (${days}d left)`
+            : `${days}d left`;
+        }
+      } else {
+        // Locked
+        if (clientBtn) clientBtn.classList.add('d-none'), clientBtn.classList.remove('d-flex');
+        if (overlay) overlay.style.display = 'block';
+        const reasonEl = document.getElementById('lockReasonText');
+        const midEl = document.getElementById('lockMachineIdText');
+        const repoEl = document.getElementById('lockRepoInfo');
+        const reverifyBtn = document.getElementById('btnReverifyLicense');
+        if (reasonEl) reasonEl.textContent = lic.message || 'Valid license key required.';
+        if (midEl) midEl.textContent = lic.machine_id || 'Unknown';
+        if (repoEl) repoEl.textContent = `${lic.repo || 'github'} (${lic.branch || 'licenses'})`;
+        if (reverifyBtn) {
+          reverifyBtn.style.display = (lic.reason === 'no_license') ? 'none' : 'block';
+        }
+      }
+    }
+
+    async function submitLicenseActivation(ev) {
+      ev.preventDefault();
+      const input = document.getElementById('lockLicenseKeyInput');
+      const btn = document.getElementById('btnActivateLicense');
+      const key = (input?.value || '').trim();
+      if (!key) return;
+
+      if (btn) {
+        btn.disabled = true;
+        btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin me-1"></i> Verifying with GitHub...';
+      }
+      try {
+        const res = await fetch(`${BASE_PATH}/api/license/activate`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ license_key: key })
+        });
+        const d = await res.json();
+        if (d.license) applyLicenseUIState(d.license);
+        if (d.success) {
+          showToast('License activated successfully!', 'success');
+          if (input) input.value = '';
+          bootstrapDashboardData();
+        } else {
+          showToast(d.error || 'License activation failed.', 'danger');
+        }
+      } catch (err) {
+        showToast('Activation request failed: ' + err.message, 'danger');
+      } finally {
+        if (btn) {
+          btn.disabled = false;
+          btn.innerHTML = '<i class="fa-solid fa-unlock-keyhole me-1"></i> Verify &amp; Activate License';
+        }
+      }
+    }
+
+    async function reverifyLicenseFromLock() {
+      const btn = document.getElementById('btnReverifyLicense');
+      if (btn) {
+        btn.disabled = true;
+        btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin me-1"></i> Checking GitHub...';
+      }
+      try {
+        const res = await fetch(`${BASE_PATH}/api/license/verify`, { method: 'POST' });
+        const d = await res.json();
+        if (d.license) applyLicenseUIState(d.license);
+        if (d.success) {
+          showToast('License re-verified and active!', 'success');
+          bootstrapDashboardData();
+        } else {
+          showToast(d.error || 'Still unable to activate.', 'warning');
+        }
+      } catch (err) {
+        showToast('Re-verify error: ' + err.message, 'danger');
+      } finally {
+        if (btn) {
+          btn.disabled = false;
+          btn.innerHTML = '<i class="fa-solid fa-rotate me-1"></i> Re-Verify Existing Key with GitHub';
+        }
+      }
+    }
+
+    function openClientLicenseModal() {
+      const lic = currentLicenseState;
+      if (!lic) return;
+      const body = document.getElementById('licenseClientInfoBody');
+      if (body) {
+        const statusBadge = lic.offline_grace
+          ? '<span class="badge bg-warning text-dark">Active (Offline Grace)</span>'
+          : (lic.expiring_soon ? `<span class="badge bg-warning text-dark">Expiring Soon (${lic.days_remaining}d left)</span>` : `<span class="badge bg-success">Active (${lic.days_remaining}d left)</span>`);
+        body.innerHTML = `
+          <div class="d-flex justify-content-between align-items-center mb-3 pb-2 border-bottom">
+            <span class="text-muted small">Status</span>
+            ${statusBadge}
+          </div>
+          <div class="mb-2 d-flex justify-content-between align-items-center">
+            <span class="text-muted small">License Key</span>
+            <span class="font-monospace fw-semibold">${escapeHtml(lic.key_masked || '--')}</span>
+          </div>
+          <div class="mb-2 d-flex justify-content-between align-items-center">
+            <span class="text-muted small">Machine ID</span>
+            <span>
+              <span class="font-monospace small fw-semibold">${escapeHtml(lic.machine_id || '--')}</span>
+              <button class="btn btn-xs btn-outline-secondary py-0 px-1 ms-1" style="font-size:10px;" onclick="copyTextValue('${escapeHtml(lic.machine_id || '')}', 'Machine ID copied!')"><i class="fa-regular fa-copy"></i></button>
+            </span>
+          </div>
+          <div class="mb-2 d-flex justify-content-between align-items-center">
+            <span class="text-muted small">Issued (UTC)</span>
+            <span class="font-monospace small">${escapeHtml(lic.issued_at || '--')}</span>
+          </div>
+          <div class="mb-2 d-flex justify-content-between align-items-center">
+            <span class="text-muted small">Expires (UTC)</span>
+            <span class="font-monospace small fw-bold">${escapeHtml(lic.expires_at || '--')}</span>
+          </div>
+          <div class="mb-2 d-flex justify-content-between align-items-center">
+            <span class="text-muted small">Last GitHub Verify</span>
+            <span class="font-monospace small">${escapeHtml(lic.last_verified_utc || '--')}</span>
+          </div>
+          <div class="d-flex justify-content-between align-items-center">
+            <span class="text-muted small">Registry Source</span>
+            <span class="font-monospace small">${escapeHtml(lic.verify_source || 'github')}</span>
+          </div>
+        `;
+      }
+      bootstrap.Modal.getOrCreateInstance(document.getElementById('licenseClientInfoModal')).show();
+    }
+
+    async function reverifyClientKeyNow() {
+      showToast('Verifying license with GitHub...', 'info');
+      try {
+        const res = await fetch(`${BASE_PATH}/api/license/verify`, { method: 'POST' });
+        const d = await res.json();
+        if (d.license) applyLicenseUIState(d.license);
+        if (d.success) {
+          showToast('License verified with GitHub!', 'success');
+          openClientLicenseModal();
+        } else {
+          bootstrap.Modal.getInstance(document.getElementById('licenseClientInfoModal'))?.hide();
+          showToast(d.error || 'License verification failed.', 'danger');
+        }
+      } catch (err) {
+        showToast('Verify error: ' + err.message, 'danger');
+      }
+    }
+
+    async function deactivateClientKey() {
+      if (!confirm('Deactivate current license key on this machine and enter a new key?')) return;
+      try {
+        const res = await fetch(`${BASE_PATH}/api/license/deactivate`, { method: 'POST' });
+        const d = await res.json();
+        bootstrap.Modal.getInstance(document.getElementById('licenseClientInfoModal'))?.hide();
+        if (d.license) applyLicenseUIState(d.license);
+      } catch (err) {
+        showToast('Deactivate error: ' + err.message, 'danger');
+      }
+    }
+
+    // Master License Manager Modal
+    function openLicenseMasterModal() {
+      const modalEl = document.getElementById('licenseMasterModal');
+      if (!modalEl) return;
+      bootstrap.Modal.getOrCreateInstance(modalEl).show();
+      refreshLicenseMasterModal();
+    }
+
+    async function refreshLicenseMasterModal() {
+      try {
+        const res = await fetch(`${BASE_PATH}/api/license/admin/list`);
+        const d = await res.json();
+        if (!d.success) {
+          showToast(d.error || 'Failed to load licenses', 'danger');
+          return;
+        }
+        masterLicensesList = d.licenses || [];
+        const counts = d.counts || {};
+        document.getElementById('licStatTotal').textContent = counts.total || 0;
+        document.getElementById('licStatActive').textContent = counts.active || 0;
+        document.getElementById('licStatExpiring').textContent = counts.expiring_soon || 0;
+        document.getElementById('licStatInactive').textContent = (counts.expired || 0) + (counts.revoked || 0);
+        const navCount = document.getElementById('navLicenseMasterCount');
+        if (navCount) navCount.textContent = counts.active || 0;
+
+        const gs = d.github_sync || {};
+        const syncBadge = document.getElementById('licGithubSyncBadge');
+        const syncDetail = document.getElementById('licGithubSyncDetail');
+        if (syncBadge && syncDetail) {
+          if (gs.last_sync_ok && !gs.dirty) {
+            syncBadge.innerHTML = `<i class="fa-brands fa-github text-success me-1"></i> GitHub Synced <span class="badge bg-success ms-1">${escapeHtml(gs.last_commit || 'OK')}</span>`;
+            syncDetail.textContent = `${gs.repo || ''} [${gs.branch || 'licenses'}] • ${gs.last_sync_at || ''}`;
+          } else if (gs.last_sync_error) {
+            syncBadge.innerHTML = `<i class="fa-brands fa-github text-danger me-1"></i> Sync Warning`;
+            syncDetail.textContent = gs.last_sync_error;
+          } else {
+            syncBadge.innerHTML = `<i class="fa-brands fa-github text-warning me-1"></i> Pending Initial Sync`;
+            syncDetail.textContent = `Click "Sync to GitHub Now" to publish ${gs.branch || 'licenses'} branch`;
+          }
+        }
+        renderMasterLicensesTable();
+      } catch (err) {
+        showToast('Error loading Master licenses: ' + err.message, 'danger');
+      }
+    }
+
+    function renderMasterLicensesTable() {
+      const tbody = document.getElementById('masterLicensesTableBody');
+      if (!tbody) return;
+      const q = (document.getElementById('licSearchInput')?.value || '').trim().toLowerCase();
+      const filtered = masterLicensesList.filter(item => {
+        if (!q) return true;
+        return (
+          (item.client_name || '').toLowerCase().includes(q) ||
+          (item.license_key || '').toLowerCase().includes(q) ||
+          (item.bound_machine_id || '').toLowerCase().includes(q) ||
+          (item.notes || '').toLowerCase().includes(q)
+        );
+      });
+
+      if (filtered.length === 0) {
+        tbody.innerHTML = '<tr><td colspan="6" class="text-center text-muted py-4">No license keys found. Generate one above.</td></tr>';
+        return;
+      }
+
+      tbody.innerHTML = filtered.map(item => {
+        let statusHtml = '';
+        if (item.effective_status === 'revoked') {
+          statusHtml = '<span class="badge bg-danger">Revoked</span>';
+        } else if (item.effective_status === 'expired') {
+          statusHtml = '<span class="badge bg-secondary">Expired</span>';
+        } else if (item.effective_status === 'expiring_soon') {
+          statusHtml = `<span class="badge bg-warning text-dark">Expiring (${item.days_remaining}d ${item.hours_remaining % 24}h)</span>`;
+        } else {
+          statusHtml = `<span class="badge bg-success">Active (${item.days_remaining}d left)</span>`;
+        }
+
+        const machineHtml = item.bound_machine_id
+          ? `<span class="badge bg-info bg-opacity-10 text-info border border-info border-opacity-25 font-monospace">${escapeHtml(item.bound_machine_id)}</span>`
+          : '<span class="text-muted small">Any Machine</span>';
+
+        const toggleBtn = item.status === 'revoked'
+          ? `<button class="btn btn-xs btn-outline-success py-0 px-2" onclick="setMasterLicenseStatus(${item.id}, true)" title="Reactivate"><i class="fa-solid fa-play"></i></button>`
+          : `<button class="btn btn-xs btn-outline-warning py-0 px-2" onclick="setMasterLicenseStatus(${item.id}, false)" title="Revoke Immediately"><i class="fa-solid fa-ban"></i></button>`;
+
+        return `
+          <tr>
+            <td>
+              <div class="fw-semibold">${escapeHtml(item.client_name)}</div>
+              ${item.notes ? `<div class="text-muted" style="font-size:11px;">${escapeHtml(item.notes)}</div>` : ''}
+            </td>
+            <td>
+              <div class="d-flex align-items-center gap-1">
+                <code class="fw-bold text-primary">${escapeHtml(item.license_key)}</code>
+                <button class="btn btn-xs btn-outline-secondary py-0 px-1" style="font-size:11px;" onclick="copyTextValue('${escapeHtml(item.license_key)}', 'License key copied!')" title="Copy key">
+                  <i class="fa-regular fa-copy"></i>
+                </button>
+              </div>
+            </td>
+            <td>${machineHtml}</td>
+            <td>
+              <div class="font-monospace" style="font-size:12px;">${escapeHtml((item.expires_at || '').replace('T', ' ').replace('Z', ''))}</div>
+              <div class="text-muted" style="font-size:11px;">${item.duration_days}d plan</div>
+            </td>
+            <td>${statusHtml}</td>
+            <td class="text-end text-nowrap">
+              <div class="btn-group btn-group-sm">
+                <button class="btn btn-xs btn-outline-primary py-0 px-2" onclick="extendMasterLicense(${item.id}, 30)" title="Extend +30 Days">+30d</button>
+                ${toggleBtn}
+                <button class="btn btn-xs btn-outline-danger py-0 px-2" onclick="deleteMasterLicense(${item.id}, '${escapeHtml(item.client_name)}')" title="Delete"><i class="fa-solid fa-trash"></i></button>
+              </div>
+            </td>
+          </tr>
+        `;
+      }).join('');
+    }
+
+    async function createNewLicense(ev) {
+      ev.preventDefault();
+      const btn = document.getElementById('btnCreateLicense');
+      const client_name = document.getElementById('newLicClientName').value.trim();
+      const duration_days = parseInt(document.getElementById('newLicDays').value || '30', 10);
+      const bound_machine_id = document.getElementById('newLicMachineId').value.trim().toUpperCase();
+      const notes = document.getElementById('newLicNotes').value.trim();
+
+      if (btn) {
+        btn.disabled = true;
+        btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin me-1"></i> Generating...';
+      }
+      try {
+        const res = await fetch(`${BASE_PATH}/api/license/admin/create`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ client_name, duration_days, bound_machine_id, notes })
+        });
+        const d = await res.json();
+        if (!d.success) {
+          showToast(d.error || 'Failed to generate key', 'danger');
+          return;
+        }
+        const created = d.created;
+        const banner = document.getElementById('newGeneratedKeyBanner');
+        if (banner) {
+          banner.classList.remove('d-none');
+          banner.classList.add('d-flex');
+          document.getElementById('newGeneratedKeyValue').textContent = created.license_key;
+          const ghNote = created.github_sync?.success
+            ? `GitHub synced (${created.github_sync.commit})`
+            : `GitHub sync warning: ${created.github_sync?.error || 'pending'}`;
+          document.getElementById('newGeneratedKeyMeta').textContent =
+            `${created.client_name} • ${created.duration_days} Days (Expires ${created.expires_at}) • ${ghNote}`;
+        }
+        document.getElementById('newLicClientName').value = '';
+        document.getElementById('newLicMachineId').value = '';
+        document.getElementById('newLicNotes').value = '';
+        showToast(`Generated ${duration_days}-day key & synced hash to GitHub!`, 'success');
+        refreshLicenseMasterModal();
+      } catch (err) {
+        showToast('Create license error: ' + err.message, 'danger');
+      } finally {
+        if (btn) {
+          btn.disabled = false;
+          btn.innerHTML = '<i class="fa-solid fa-wand-magic-sparkles me-1"></i> Generate Key';
+        }
+      }
+    }
+
+    async function extendMasterLicense(id, days = 30) {
+      try {
+        const res = await fetch(`${BASE_PATH}/api/license/admin/extend`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id, days })
+        });
+        const d = await res.json();
+        if (d.success) {
+          showToast(`Extended license by +${days} days & pushed to GitHub!`, 'success');
+          refreshLicenseMasterModal();
+        } else {
+          showToast(d.error || 'Extend failed', 'danger');
+        }
+      } catch (err) {
+        showToast('Extend error: ' + err.message, 'danger');
+      }
+    }
+
+    async function setMasterLicenseStatus(id, active) {
+      const action = active ? 'Reactivate' : 'Revoke';
+      if (!confirm(`${action} this license key and sync to GitHub?`)) return;
+      try {
+        const res = await fetch(`${BASE_PATH}/api/license/admin/status`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id, active })
+        });
+        const d = await res.json();
+        if (d.success) {
+          showToast(`License ${active ? 'reactivated' : 'revoked'} & synced to GitHub!`, 'success');
+          refreshLicenseMasterModal();
+        } else {
+          showToast(d.error || 'Status update failed', 'danger');
+        }
+      } catch (err) {
+        showToast('Status error: ' + err.message, 'danger');
+      }
+    }
+
+    async function deleteMasterLicense(id, name) {
+      if (!confirm(`Delete license for "${name}" permanently from Master DB & GitHub?`)) return;
+      try {
+        const res = await fetch(`${BASE_PATH}/api/license/admin/delete`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id })
+        });
+        const d = await res.json();
+        if (d.success) {
+          showToast('License deleted & synced to GitHub.', 'success');
+          refreshLicenseMasterModal();
+        } else {
+          showToast(d.error || 'Delete failed', 'danger');
+        }
+      } catch (err) {
+        showToast('Delete error: ' + err.message, 'danger');
+      }
+    }
+
+    async function syncLicensesToGithub() {
+      const btn = document.getElementById('btnSyncLicensesGithub');
+      if (btn) {
+        btn.disabled = true;
+        btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin me-1"></i> Syncing...';
+      }
+      try {
+        const res = await fetch(`${BASE_PATH}/api/license/admin/sync-github`, { method: 'POST' });
+        const d = await res.json();
+        if (d.success) {
+          showToast(`Synced ${d.license_count} hashed licenses to GitHub (${d.branch} @ ${d.commit})!`, 'success');
+        } else {
+          showToast(d.error || 'GitHub sync failed', 'danger');
+        }
+        refreshLicenseMasterModal();
+      } catch (err) {
+        showToast('GitHub sync error: ' + err.message, 'danger');
+      } finally {
+        if (btn) {
+          btn.disabled = false;
+          btn.innerHTML = '<i class="fa-brands fa-github me-1"></i> Sync to GitHub Now';
+        }
       }
     }
   </script>

@@ -126,9 +126,16 @@ def init_db():
                     last_status TEXT DEFAULT 'unknown',
                     last_error TEXT,
                     user_count INTEGER DEFAULT 0,
-                    record_count INTEGER DEFAULT 0
+                    record_count INTEGER DEFAULT 0,
+                    comm_mode TEXT DEFAULT '',
+                    status_note TEXT DEFAULT ''
                 )
             ''')
+            for col_def in [
+                "comm_mode TEXT DEFAULT ''",
+                "status_note TEXT DEFAULT ''"
+            ]:
+                _safe_add_column(conn, 'devices', col_def)
 
             conn.execute('''
                 CREATE TABLE IF NOT EXISTS areas (
@@ -180,6 +187,27 @@ def init_db():
                     value TEXT
                 )
             ''')
+
+            conn.execute('''
+                CREATE TABLE IF NOT EXISTS licenses (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    license_key TEXT NOT NULL,
+                    key_hash TEXT UNIQUE NOT NULL,
+                    client_name TEXT NOT NULL DEFAULT 'Client Server',
+                    notes TEXT DEFAULT '',
+                    bound_machine_id TEXT DEFAULT '',
+                    bound_machine_hash TEXT DEFAULT '',
+                    duration_days INTEGER NOT NULL DEFAULT 30,
+                    issued_at TEXT NOT NULL,
+                    expires_at TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'active',
+                    revoked_at TEXT DEFAULT '',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                )
+            ''')
+            conn.execute('CREATE INDEX IF NOT EXISTS idx_licenses_hash ON licenses(key_hash)')
+            conn.execute('CREATE INDEX IF NOT EXISTS idx_licenses_status ON licenses(status)')
 
             for dev in DEFAULT_DEVICES:
                 conn.execute('''
@@ -594,10 +622,15 @@ def _connect_zk(ip_address, comm_key=0, timeout=5):
     return zk.connect()
 
 
+def _is_adms_mode_error(exc):
+    low = str(exc).lower()
+    return "can't connect" in low or "invalid response" in low
+
+
 def _friendly_zk_error(exc, dev):
     msg = str(exc)
     low = msg.lower()
-    if "can't connect" in low or "invalid response" in low:
+    if _is_adms_mode_error(exc):
         return (
             f"{dev['alias']} ({dev['ip_address']}) uses ADMS Push mode "
             "(port 4370 direct TCP is disabled on this firmware)."
@@ -609,7 +642,131 @@ def _friendly_zk_error(exc, dev):
     return msg
 
 
-def test_device_connection(alias):
+def _find_upstream_terminal(dev, terminals):
+    sn = (dev.get('sn') or '').strip().upper()
+    alias = (dev.get('alias') or '').strip().upper()
+    ip = (dev.get('ip_address') or '').strip()
+    for t in (terminals or []):
+        t_sn = (t.get('sn') or '').strip().upper()
+        t_alias = (t.get('alias') or '').strip().upper()
+        t_ip = (t.get('ip_address') or '').strip()
+        if (sn and t_sn == sn) or (alias and t_alias == alias) or (ip and t_ip == ip):
+            return t
+    return None
+
+
+def sync_terminals_from_upstream(client):
+    """Syncs live terminal status, user counts, and punch counts from Original easyWDMS portal."""
+    if client is None:
+        return []
+    init_db()
+    terminals = client.get_terminals() or []
+    if not terminals:
+        return []
+
+    now_iso = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+    conn = get_conn()
+    updated = []
+    try:
+        existing_rows = [dict(r) for r in conn.execute('SELECT * FROM devices').fetchall()]
+        for t in terminals:
+            t_sn = (t.get('sn') or '').strip()
+            t_alias = (t.get('alias') or t.get('area_name') or t_sn).strip()
+            t_ip = (t.get('ip_address') or '').strip()
+            t_area = (t.get('area_name') or (t.get('area') or {}).get('area_name') or t_alias).strip()
+            t_state = int(t.get('state') if t.get('state') is not None else 1)
+            t_users = int(t.get('user_count') or 0)
+            t_records = int(t.get('transaction_count') or 0)
+            t_last_act = (t.get('last_activity') or '').strip() or now_iso
+
+            if not t_alias:
+                continue
+
+            matched = _find_upstream_terminal({'sn': t_sn, 'alias': t_alias, 'ip_address': t_ip}, existing_rows)
+            if not matched:
+                status_val = 'online' if t_state == 1 else 'error'
+                err_val = None if t_state == 1 else f"{t_alias} is offline on Original Server."
+                conn.execute('''
+                    INSERT INTO devices (
+                        alias, sn, ip_address, area_name, comm_key, enabled,
+                        last_sync_at, last_status, last_error, user_count, record_count,
+                        comm_mode, status_note
+                    )
+                    VALUES (?, ?, ?, ?, 0, 1, ?, ?, ?, ?, ?, 'adms_upstream', ?)
+                ''', (
+                    t_alias, t_sn or t_alias, t_ip, t_area,
+                    t_last_act, status_val, err_val, t_users, t_records,
+                    'Connected via Original Server (ADMS Push)' if t_state == 1 else ''
+                ))
+                updated.append(t_alias)
+                continue
+
+            db_alias = matched['alias']
+            cur_mode = (matched.get('comm_mode') or '').strip()
+            cur_status = (matched.get('last_status') or '').strip()
+            final_users = t_users if t_users > 0 else int(matched.get('user_count') or 0)
+            final_records = max(t_records, int(matched.get('record_count') or 0)) if t_records > 0 else int(matched.get('record_count') or 0)
+
+            if t_state == 1:
+                if cur_mode == 'direct_tcp' and cur_status == 'online':
+                    conn.execute('''
+                        UPDATE devices
+                        SET sn = COALESCE(NULLIF(?, ''), sn),
+                            ip_address = COALESCE(NULLIF(?, ''), ip_address),
+                            area_name = COALESCE(NULLIF(?, ''), area_name),
+                            user_count = ?, record_count = ?
+                        WHERE alias = ?
+                    ''', (t_sn, t_ip, t_area, final_users, final_records, db_alias))
+                else:
+                    conn.execute('''
+                        UPDATE devices
+                        SET sn = COALESCE(NULLIF(?, ''), sn),
+                            ip_address = COALESCE(NULLIF(?, ''), ip_address),
+                            area_name = COALESCE(NULLIF(?, ''), area_name),
+                            last_status = 'online',
+                            last_error = NULL,
+                            last_sync_at = ?,
+                            user_count = ?,
+                            record_count = ?,
+                            comm_mode = 'adms_upstream',
+                            status_note = 'Connected via Original Server (ADMS Push)'
+                        WHERE alias = ?
+                    ''', (t_sn, t_ip, t_area, t_last_act, final_users, final_records, db_alias))
+            else:
+                if cur_mode not in ('direct_tcp', 'adms_local') or cur_status != 'online':
+                    conn.execute('''
+                        UPDATE devices
+                        SET last_status = 'error',
+                            last_error = ?,
+                            user_count = ?,
+                            record_count = ?,
+                            comm_mode = 'adms_upstream',
+                            status_note = ''
+                        WHERE alias = ?
+                    ''', (f"{db_alias} is offline on Original Server (last activity: {t_last_act}).", final_users, final_records, db_alias))
+            updated.append(db_alias)
+
+        conn.commit()
+        return updated
+    finally:
+        conn.close()
+
+
+def _resolve_adms_online_from_upstream(dev, upstream_client):
+    """Checks if a device that blocks port 4370 TCP is online via Original Server ADMS Push."""
+    if upstream_client is None:
+        return None
+    try:
+        terminals = upstream_client.get_terminals() or []
+        t = _find_upstream_terminal(dev, terminals)
+        if t and int(t.get('state') if t.get('state') is not None else 0) == 1:
+            return t
+    except Exception:
+        pass
+    return None
+
+
+def test_device_connection(alias, upstream_client=None):
     init_db()
     devices = {d['alias']: d for d in get_devices()}
     dev = devices.get(alias)
@@ -633,7 +790,8 @@ def test_device_connection(alias):
 
         conn_db.execute('''
             UPDATE devices
-            SET last_status = 'online', last_error = NULL, last_sync_at = ?, user_count = ?, sn = ?
+            SET last_status = 'online', last_error = NULL, last_sync_at = ?, user_count = ?, sn = ?,
+                comm_mode = 'direct_tcp', status_note = 'Direct TCP (Port 4370) OK'
             WHERE alias = ?
         ''', (now_iso, user_count, sn, alias))
         conn_db.commit()
@@ -644,12 +802,42 @@ def test_device_connection(alias):
             'sn': sn,
             'firmware': fw,
             'user_count': user_count,
-            'status': 'online'
+            'status': 'online',
+            'comm_mode': 'direct_tcp',
+            'message': f"{alias} connected via Direct TCP! Users: {user_count}"
         }
     except Exception as e:
+        if _is_adms_mode_error(e):
+            t = _resolve_adms_online_from_upstream(dev, upstream_client)
+            if t:
+                sn = (t.get('sn') or dev['sn']).strip()
+                user_count = int(t.get('user_count') or dev.get('user_count') or 0)
+                rec_count = int(t.get('transaction_count') or dev.get('record_count') or 0)
+                last_act = (t.get('last_activity') or '').strip() or now_iso
+                conn_db.execute('''
+                    UPDATE devices
+                    SET last_status = 'online', last_error = NULL, last_sync_at = ?,
+                        user_count = ?, record_count = ?, sn = ?,
+                        comm_mode = 'adms_upstream', status_note = 'Connected via Original Server (ADMS Push)'
+                    WHERE alias = ?
+                ''', (last_act, user_count, rec_count, sn, alias))
+                conn_db.commit()
+                return {
+                    'success': True,
+                    'alias': alias,
+                    'ip_address': dev['ip_address'],
+                    'sn': sn,
+                    'firmware': t.get('fw_ver') or 'ADMS Push',
+                    'user_count': user_count,
+                    'record_count': rec_count,
+                    'status': 'online',
+                    'comm_mode': 'adms_upstream',
+                    'message': f"{alias} is online via Original Server (ADMS Push; Users: {user_count})."
+                }
+
         err_msg = _friendly_zk_error(e, dev)
         conn_db.execute('''
-            UPDATE devices SET last_status = 'error', last_error = ? WHERE alias = ?
+            UPDATE devices SET last_status = 'error', last_error = ?, status_note = '' WHERE alias = ?
         ''', (err_msg, alias))
         conn_db.commit()
         return {
@@ -668,7 +856,10 @@ def sync_device_time(alias):
     dev = devices.get(alias)
     if not dev:
         raise ValueError(f"Unknown device '{alias}'")
-    zk_conn = _connect_zk(dev['ip_address'], dev['comm_key'], timeout=6)
+    try:
+        zk_conn = _connect_zk(dev['ip_address'], dev['comm_key'], timeout=6)
+    except Exception as e:
+        return {'success': False, 'alias': alias, 'error': _friendly_zk_error(e, dev)}
     try:
         now_dt = datetime.now()
         zk_conn.set_time(now_dt)
@@ -685,7 +876,10 @@ def restart_device(alias):
     dev = devices.get(alias)
     if not dev:
         raise ValueError(f"Unknown device '{alias}'")
-    zk_conn = _connect_zk(dev['ip_address'], dev['comm_key'], timeout=6)
+    try:
+        zk_conn = _connect_zk(dev['ip_address'], dev['comm_key'], timeout=6)
+    except Exception as e:
+        return {'success': False, 'alias': alias, 'error': _friendly_zk_error(e, dev)}
     try:
         zk_conn.restart()
         return {'success': True, 'alias': alias, 'message': f'{alias} reboot command sent.'}
@@ -696,7 +890,7 @@ def restart_device(alias):
             pass
 
 
-def sync_from_local_devices(include_attendance=True, target_aliases=None):
+def sync_from_local_devices(include_attendance=True, target_aliases=None, upstream_client=None):
     """Pulls users (and optionally attendance logs) directly from enabled biometric machines."""
     init_db()
     results = []
@@ -763,7 +957,8 @@ def sync_from_local_devices(include_attendance=True, target_aliases=None):
             conn_db.execute('''
                 UPDATE devices
                 SET last_status = 'online', last_error = NULL, last_sync_at = ?,
-                    user_count = ?, record_count = CASE WHEN ? > 0 THEN ? ELSE record_count END, sn = ?
+                    user_count = ?, record_count = CASE WHEN ? > 0 THEN ? ELSE record_count END, sn = ?,
+                    comm_mode = 'direct_tcp', status_note = 'Direct TCP (Port 4370) OK'
                 WHERE alias = ?
             ''', (now_iso, len(users), att_count, att_count, sn, alias))
             conn_db.commit()
@@ -774,9 +969,34 @@ def sync_from_local_devices(include_attendance=True, target_aliases=None):
                 'attendance_pulled': att_count
             })
         except Exception as e:
+            if _is_adms_mode_error(e):
+                t = _resolve_adms_online_from_upstream(dev, upstream_client)
+                if t:
+                    sn = (t.get('sn') or dev['sn']).strip()
+                    user_count = int(t.get('user_count') or dev.get('user_count') or 0)
+                    rec_count = int(t.get('transaction_count') or dev.get('record_count') or 0)
+                    last_act = (t.get('last_activity') or '').strip() or now_iso
+                    conn_db.execute('''
+                        UPDATE devices
+                        SET last_status = 'online', last_error = NULL, last_sync_at = ?,
+                            user_count = ?, record_count = ?, sn = ?,
+                            comm_mode = 'adms_upstream', status_note = 'Connected via Original Server (ADMS Push)'
+                        WHERE alias = ?
+                    ''', (last_act, user_count, rec_count, sn, alias))
+                    conn_db.commit()
+                    results.append({
+                        'alias': alias,
+                        'success': True,
+                        'mode': 'adms_upstream',
+                        'users': user_count,
+                        'attendance_pulled': 0,
+                        'message': 'Online via Original Server (ADMS Push)'
+                    })
+                    continue
+
             err_msg = _friendly_zk_error(e, dev)
             conn_db.execute('''
-                UPDATE devices SET last_status = 'error', last_error = ? WHERE alias = ?
+                UPDATE devices SET last_status = 'error', last_error = ?, status_note = '' WHERE alias = ?
             ''', (err_msg, alias))
             conn_db.commit()
             results.append({
@@ -799,6 +1019,12 @@ def sync_from_upstream(client, days_back=31, start_date_override=None, sync_meta
     init_db()
     now_iso = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
     emp_count = 0
+
+    # Keep local device table aligned with live terminal status on original portal
+    try:
+        sync_terminals_from_upstream(client)
+    except Exception:
+        pass
 
     if sync_metadata:
         try:
@@ -1074,7 +1300,14 @@ def save_employee_and_door_access(
                     zk_conn.disconnect()
                 push_results[alias] = {'success': True, 'action': 'removed_inactive', 'message': f'Removed from {alias} (Inactive)'}
             except Exception as e:
-                push_results[alias] = {'success': False, 'error': _friendly_zk_error(e, dev)}
+                if upstream_result and upstream_result.get('success'):
+                    push_results[alias] = {
+                        'success': True,
+                        'action': 'removed_via_original',
+                        'message': f"Removed via Original Portal ADMS"
+                    }
+                else:
+                    push_results[alias] = {'success': False, 'error': _friendly_zk_error(e, dev)}
             continue
 
         try:
@@ -1300,7 +1533,7 @@ def delete_employee_local(emp_code, remove_from_devices=True):
     return {'emp_code': emp_code, 'device_results': device_results}
 
 
-def push_area_employees_to_device(alias):
+def push_area_employees_to_device(alias, upstream_client=None):
     """Pushes all Active employees assigned to this device's area onto the machine."""
     init_db()
     devices = {d['alias']: d for d in get_devices()}
@@ -1320,7 +1553,27 @@ def push_area_employees_to_device(alias):
         if area_u in emp_areas or alias_u in emp_areas:
             eligible.append(emp)
 
-    zk_conn = _connect_zk(dev['ip_address'], dev['comm_key'], timeout=10)
+    try:
+        zk_conn = _connect_zk(dev['ip_address'], dev['comm_key'], timeout=10)
+    except Exception as e:
+        if _is_adms_mode_error(e) and upstream_client is not None:
+            synced = 0
+            for emp in eligible:
+                try:
+                    res = upstream_client.upsert_employee_upstream(emp)
+                    if res.get('success'):
+                        synced += 1
+                except Exception:
+                    pass
+            return {
+                'success': True,
+                'alias': alias,
+                'eligible_count': len(eligible),
+                'pushed': synced,
+                'mode': 'adms_upstream',
+                'message': f"Synced {synced}/{len(eligible)} door users via Original Server ADMS Push."
+            }
+        raise RuntimeError(_friendly_zk_error(e, dev))
     pushed = 0
     try:
         existing_users = zk_conn.get_users()
@@ -1424,7 +1677,8 @@ def handle_adms_cdata(sn, table, raw_body):
             conn = get_conn()
             try:
                 conn.execute(
-                    "UPDATE devices SET last_status = 'online', last_error = NULL, last_sync_at = ? WHERE sn = ?",
+                    "UPDATE devices SET last_status = 'online', last_error = NULL, last_sync_at = ?, "
+                    "comm_mode = 'adms_local', status_note = 'Connected via Local ADMS Push' WHERE sn = ?",
                     (now_iso, sn)
                 )
                 conn.commit()
@@ -1469,7 +1723,8 @@ def handle_adms_getrequest(sn):
     try:
         now_iso = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
         conn.execute(
-            "UPDATE devices SET last_status = 'online', last_error = NULL, last_sync_at = ? WHERE sn = ?",
+            "UPDATE devices SET last_status = 'online', last_error = NULL, last_sync_at = ?, "
+            "comm_mode = 'adms_local', status_note = 'Connected via Local ADMS Push' WHERE sn = ?",
             (now_iso, sn)
         )
         rows = conn.execute(
@@ -1537,22 +1792,27 @@ def trigger_async_sync(upstream_check_fn, get_client_fn, mode='auto', days_back=
                 'last_error': None
             })
             try:
-                if mode in ('auto', 'upstream', 'backfill'):
-                    up = upstream_check_fn(force=True) if callable(upstream_check_fn) else {'online': False}
-                    if up.get('online'):
-                        cl = get_client_fn()
-                        if mode == 'backfill':
-                            _sync_status['message'] = 'Backfilling full historical punches from original portal...'
-                            sync_from_upstream(cl, start_date_override='2026-02-16', sync_metadata=True)
-                        else:
-                            _sync_status['message'] = 'Syncing employees, areas & punches from original portal...'
-                            sync_from_upstream(cl, days_back=days_back)
-                        process_pending_upstream_onboarding(cl)
+                up_client = None
+                up = upstream_check_fn(force=True) if callable(upstream_check_fn) else {'online': False}
+                if up.get('online') and callable(get_client_fn):
+                    try:
+                        up_client = get_client_fn()
+                    except Exception:
+                        up_client = None
+
+                if mode in ('auto', 'upstream', 'backfill') and up_client is not None:
+                    if mode == 'backfill':
+                        _sync_status['message'] = 'Backfilling full historical punches from original portal...'
+                        sync_from_upstream(up_client, start_date_override='2026-02-16', sync_metadata=True)
+                    else:
+                        _sync_status['message'] = 'Syncing employees, areas & punches from original portal...'
+                        sync_from_upstream(up_client, days_back=days_back)
+                    process_pending_upstream_onboarding(up_client)
 
                 if mode in ('auto', 'devices', 'devices_users'):
                     include_att = (mode != 'devices_users')
                     _sync_status['message'] = 'Pulling data from local biometric devices...'
-                    sync_from_local_devices(include_attendance=include_att)
+                    sync_from_local_devices(include_attendance=include_att, upstream_client=up_client)
 
                 _sync_status['message'] = 'Sync completed.'
             except Exception as e:
@@ -1583,12 +1843,25 @@ def start_background_scheduler(upstream_check_fn, get_client_fn):
         last_delta_sync = 0.0
         last_meta_sync = 0.0
         last_device_sync = 0.0
+        last_license_tick = 0.0
 
         while True:
             try:
+                now_ts = time.time()
+                # Periodic license verification (Client) / GitHub registry sync (Master)
+                try:
+                    import license_manager
+                    if now_ts - last_license_tick >= 1800:
+                        license_manager.periodic_tick()
+                        last_license_tick = now_ts
+                    if not license_manager.is_access_allowed():
+                        time.sleep(60)
+                        continue
+                except Exception as lic_err:
+                    print(f"Periodic license tick warning: {lic_err}")
+
                 up = upstream_check_fn()
                 now_online = bool(up.get('online'))
-                now_ts = time.time()
 
                 if now_online:
                     cl = get_client_fn()

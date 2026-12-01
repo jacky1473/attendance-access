@@ -24,6 +24,7 @@ sys.path.insert(0, SCRIPT_DIR)
 
 from easywdms_report import EasyWDMSClient, calculate_in_out, export_to_excel, parse_date_range, safe_emp_sort_key
 import local_engine
+import license_manager
 
 app = Flask(__name__, template_folder=os.path.join(SCRIPT_DIR, 'templates'))
 
@@ -208,6 +209,29 @@ def get_cached_employees(force_refresh=False):
                 save_employees_disk_cache(emps)
                 local_engine.upsert_employees(emps, source='upstream', preserve_existing_dept=False)
     return cached_employees
+
+@app.before_request
+def enforce_license_guard():
+    path = request.path or '/'
+    exempt_exact = {
+        '/',
+        '/api/system/health',
+        '/api/system/version',
+        '/api/system/check-update',
+        '/api/system/update',
+    }
+    if path in exempt_exact or path.startswith('/api/license') or path.startswith('/static/'):
+        return None
+
+    lic = license_manager.verify_client_license(force_remote=False)
+    if not lic.get('licensed'):
+        return jsonify({
+            'success': False,
+            'license_required': True,
+            'error': lic.get('message') or 'Valid license key required.',
+            'license': lic
+        }), 403
+    return None
 
 @app.route('/')
 def index():
@@ -608,10 +632,30 @@ def api_export():
 # ==============================================================================
 # Local Biometric Devices, Failover Sync & Employee Onboarding APIs
 # ==============================================================================
+def _get_online_upstream_client():
+    try:
+        if check_upstream_status().get('online'):
+            return get_client()
+    except Exception:
+        pass
+    return None
+
+
 @app.route('/api/devices')
 def api_devices():
     try:
         devices = local_engine.get_devices()
+        # If any device is currently marked error/unknown while Original Server is online,
+        # refresh terminal status from Original Server right away.
+        if any(d.get('last_status') != 'online' for d in devices):
+            up_client = _get_online_upstream_client()
+            if up_client is not None:
+                try:
+                    local_engine.sync_terminals_from_upstream(up_client)
+                    devices = local_engine.get_devices()
+                except Exception:
+                    pass
+
         safe_devices = []
         for d in devices:
             safe_devices.append({
@@ -625,7 +669,9 @@ def api_devices():
                 'last_status': d['last_status'],
                 'last_error': d['last_error'],
                 'user_count': d['user_count'],
-                'record_count': d['record_count']
+                'record_count': d['record_count'],
+                'comm_mode': d.get('comm_mode') or '',
+                'status_note': d.get('status_note') or ''
             })
         return jsonify({
             'success': True,
@@ -653,7 +699,7 @@ def api_devices_config():
             alias, comm_key=comm_key, ip_address=ip_address, enabled=enabled, area_name=area_name
         )
 
-        test_result = local_engine.test_device_connection(alias)
+        test_result = local_engine.test_device_connection(alias, upstream_client=_get_online_upstream_client())
         return jsonify({
             'success': test_result.get('success', False),
             'test_result': test_result,
@@ -673,7 +719,7 @@ def api_devices_add():
         area_name = (data.get('area_name') or alias).strip()
         comm_key = int(data.get('comm_key') or 0)
         local_engine.add_device(alias=alias, sn=sn, ip_address=ip_address, area_name=area_name, comm_key=comm_key)
-        test_result = local_engine.test_device_connection(alias)
+        test_result = local_engine.test_device_connection(alias, upstream_client=_get_online_upstream_client())
         return jsonify({
             'success': True,
             'test_result': test_result,
@@ -710,7 +756,7 @@ def api_devices_push_area():
     try:
         data = request.get_json() or {}
         alias = (data.get('alias') or '').strip()
-        res = local_engine.push_area_employees_to_device(alias)
+        res = local_engine.push_area_employees_to_device(alias, upstream_client=_get_online_upstream_client())
         return jsonify({'success': True, **res})
     except Exception as e:
         return jsonify({'success': False, 'error': str(e)}), 500
@@ -721,14 +767,15 @@ def api_devices_test():
     try:
         data = request.get_json() or {}
         alias = (data.get('alias') or '').strip()
+        up_client = _get_online_upstream_client()
         if alias:
-            res = local_engine.test_device_connection(alias)
+            res = local_engine.test_device_connection(alias, upstream_client=up_client)
             return jsonify({'success': res.get('success', False), 'results': [res]})
 
         results = []
         for d in local_engine.get_devices():
             if d['enabled']:
-                results.append(local_engine.test_device_connection(d['alias']))
+                results.append(local_engine.test_device_connection(d['alias'], upstream_client=up_client))
         return jsonify({'success': True, 'results': results})
     except Exception as e:
         return jsonify({'success': False, 'error': str(e)}), 500
@@ -1129,19 +1176,170 @@ def api_system_health():
         'timestamp': datetime.now().isoformat()
     })
 
+
+# ==============================================================================
+# Security License Authority & Client Activation APIs
+# ==============================================================================
+@app.route('/api/license/status')
+def api_license_status():
+    force = request.args.get('force') in ('true', '1')
+    lic = license_manager.verify_client_license(force_remote=force)
+    resp = {'success': True, 'license': lic}
+    if lic.get('mode') == 'master':
+        try:
+            master_data = license_manager.list_licenses()
+            resp['summary'] = master_data.get('counts', {})
+            resp['github_sync'] = master_data.get('github_sync', {})
+        except Exception as e:
+            resp['summary_error'] = str(e)
+    return jsonify(resp)
+
+
+@app.route('/api/license/activate', methods=['POST'])
+def api_license_activate():
+    data = request.get_json() or {}
+    raw_key = data.get('license_key') or ''
+    res = license_manager.activate_client_license(raw_key)
+    status_code = 200 if res.get('licensed') else 400
+    return jsonify({'success': bool(res.get('licensed')), 'license': res, 'error': None if res.get('licensed') else res.get('message')}), status_code
+
+
+@app.route('/api/license/verify', methods=['POST'])
+def api_license_verify():
+    res = license_manager.verify_client_license(force_remote=True)
+    return jsonify({'success': bool(res.get('licensed')), 'license': res, 'error': None if res.get('licensed') else res.get('message')})
+
+
+@app.route('/api/license/deactivate', methods=['POST'])
+def api_license_deactivate():
+    if license_manager.is_master_mode():
+        return jsonify({'success': False, 'error': 'Cannot deactivate Master Authority server.'}), 400
+    license_manager.deactivate_client_license()
+    lic = license_manager.verify_client_license(force_remote=False)
+    return jsonify({'success': True, 'license': lic})
+
+
+def _require_master_response():
+    if not license_manager.is_master_mode():
+        return jsonify({'success': False, 'error': 'Master Authority server access required.'}), 403
+    return None
+
+
+@app.route('/api/license/admin/list')
+def api_license_admin_list():
+    deny = _require_master_response()
+    if deny:
+        return deny
+    try:
+        data = license_manager.list_licenses()
+        return jsonify({'success': True, **data})
+    except Exception as e:
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+
+@app.route('/api/license/admin/create', methods=['POST'])
+def api_license_admin_create():
+    deny = _require_master_response()
+    if deny:
+        return deny
+    try:
+        data = request.get_json() or {}
+        client_name = data.get('client_name') or 'Client Server'
+        duration_days = int(data.get('duration_days') or 30)
+        bound_machine_id = data.get('bound_machine_id') or ''
+        notes = data.get('notes') or ''
+        created = license_manager.create_license(
+            client_name=client_name,
+            duration_days=duration_days,
+            bound_machine_id=bound_machine_id,
+            notes=notes,
+            auto_sync=True
+        )
+        return jsonify({'success': True, 'created': created})
+    except ValueError as ve:
+        return jsonify({'success': False, 'error': str(ve)}), 400
+    except Exception as e:
+        return jsonify({'success': False, 'error': str(e)}), 500
+
+
+@app.route('/api/license/admin/extend', methods=['POST'])
+def api_license_admin_extend():
+    deny = _require_master_response()
+    if deny:
+        return deny
+    try:
+        data = request.get_json() or {}
+        lic_id = int(data.get('id'))
+        add_days = int(data.get('days') or 30)
+        res = license_manager.extend_license(lic_id, add_days=add_days, auto_sync=True)
+        return jsonify({'success': True, **res})
+    except Exception as e:
+        return jsonify({'success': False, 'error': str(e)}), 400
+
+
+@app.route('/api/license/admin/status', methods=['POST'])
+def api_license_admin_set_status():
+    deny = _require_master_response()
+    if deny:
+        return deny
+    try:
+        data = request.get_json() or {}
+        lic_id = int(data.get('id'))
+        active = bool(data.get('active'))
+        res = license_manager.set_license_status(lic_id, active=active, auto_sync=True)
+        return jsonify({'success': True, **res})
+    except Exception as e:
+        return jsonify({'success': False, 'error': str(e)}), 400
+
+
+@app.route('/api/license/admin/delete', methods=['POST'])
+def api_license_admin_delete():
+    deny = _require_master_response()
+    if deny:
+        return deny
+    try:
+        data = request.get_json() or {}
+        lic_id = int(data.get('id'))
+        res = license_manager.delete_license(lic_id, auto_sync=True)
+        return jsonify({'success': True, **res})
+    except Exception as e:
+        return jsonify({'success': False, 'error': str(e)}), 400
+
+
+@app.route('/api/license/admin/sync-github', methods=['POST'])
+def api_license_admin_sync_github():
+    deny = _require_master_response()
+    if deny:
+        return deny
+    res = license_manager.sync_registry_to_github()
+    code = 200 if res.get('success') else 500
+    return jsonify(res), code
+
 if __name__ == '__main__':
     local_engine.init_db()
-    # Initialize client on startup (fast check first so startup isn't delayed when upstream is down)
-    try:
-        upstream = check_upstream_status(force=True)
-        if upstream['online']:
-            cl = get_client()
-            print(f"easyWDMS Client connected to {cl.host} ({cl.company_name})")
-            get_cached_employees()
-        else:
-            print(f"Initial upstream warning: {upstream['error_summary']}")
-    except Exception as e:
-        print(f"Initial login warning: {e}")
+    lic_status = license_manager.verify_client_license(force_remote=False)
+    print(f"License mode: {lic_status.get('mode')} | Licensed: {lic_status.get('licensed')} ({lic_status.get('reason')})")
+    if lic_status.get('mode') == 'master':
+        try:
+            license_manager.periodic_tick()
+        except Exception as le:
+            print(f"Initial license GitHub sync warning: {le}")
+
+    # Initialize client on startup only if licensed
+    if lic_status.get('licensed'):
+        try:
+            upstream = check_upstream_status(force=True)
+            if upstream['online']:
+                cl = get_client()
+                print(f"easyWDMS Client connected to {cl.host} ({cl.company_name})")
+                get_cached_employees()
+                local_engine.sync_terminals_from_upstream(cl)
+            else:
+                print(f"Initial upstream warning: {upstream['error_summary']}")
+        except Exception as e:
+            print(f"Initial login warning: {e}")
+    else:
+        print("Portal is locked awaiting valid license activation.")
 
     # Start periodic background sync (upstream + local biometric devices)
     local_engine.start_background_scheduler(check_upstream_status, get_client)
