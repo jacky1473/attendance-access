@@ -1,6 +1,14 @@
 {
   "version": 1,
   "authority_hash": "3dc7e0da88d1d9c9648a6798de3268d233512b13e9ef1f4ef24187a464f3f79d",
-  "updated_at": "2026-12-01T08:31:02Z",
-  "licenses": []
+  "updated_at": "2026-12-01T08:42:01Z",
+  "licenses": [
+    {
+      "key_hash": "c2c4ab370e658e761b03134c65ce4e8572d922799cecfa0632c1e323a3d40158",
+      "bound_machine_hash": "8ba0a892a051cc397e4b5a41106eeaedf95bd17f3c2bc5e4fe7f73c3ccd27b7e",
+      "issued_at": "2026-12-01T08:42:01Z",
+      "expires_at": "2026-12-31T08:42:01Z",
+      "status": "active"
+    }
+  ]
 }
