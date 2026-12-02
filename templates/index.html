@@ -3733,10 +3733,19 @@
           return `<li class="text-danger"><i class="fa-solid fa-circle-xmark me-1"></i><b>${escapeHtml(m)}</b>: ${escapeHtml(info.error)}</li>`;
         }).join('') || '<li class="text-muted">Saved in local database.</li>';
 
+        const upSync = data.upstream_sync || data.record?.upstream_sync || {};
+        let upLine = '';
+        if (upSync.success) {
+          upLine = `<li class="text-success"><i class="fa-solid fa-cloud-arrow-up me-1"></i><b>Original Portal</b>: Synced &amp; verified (${escapeHtml(upSync.action || 'updated')})</li>`;
+        } else if (upSync.status === 'pending_upstream') {
+          const errNote = upSync.error ? ` — ${escapeHtml(upSync.error)}` : '';
+          upLine = `<li class="text-warning"><i class="fa-solid fa-clock-rotate-left me-1"></i><b>Original Portal</b>: Queued for auto-sync${errNote}</li>`;
+        }
+
         resBox.innerHTML = `
           <div class="alert ${data.any_device_ok ? 'alert-success' : 'alert-warning'} py-2 px-3 small mb-0">
             <div class="fw-bold mb-1">Saved #${escapeHtml(emp_code)} (${escapeHtml(name)}) in Local DB:</div>
-            <ul class="mb-0 ps-3">${lines}</ul>
+            <ul class="mb-0 ps-3">${upLine}${lines}</ul>
           </div>
         `;
         resBox.style.display = 'block';

@@ -1044,6 +1044,37 @@ def sync_from_upstream(client, days_back=31, start_date_override=None, sync_meta
             pass
 
         emps = client.get_employees()
+
+        # Reconcile any locally onboarded active employees missing from upstream list
+        try:
+            local_emps = get_local_employees()
+            conn_chk = get_conn()
+            try:
+                onboarded_codes = set(
+                    r[0] for r in conn_chk.execute("SELECT DISTINCT emp_code FROM onboarding_queue").fetchall()
+                )
+            finally:
+                conn_chk.close()
+
+            repaired_any = False
+            for lcode, lemp in local_emps.items():
+                if (
+                    lemp.get('status') == 'Active'
+                    and lemp.get('source') == 'local_manual'
+                    and lcode in onboarded_codes
+                    and lcode not in emps
+                ):
+                    try:
+                        res = client.upsert_employee_upstream(lemp)
+                        if res.get('success'):
+                            repaired_any = True
+                    except Exception as rec_err:
+                        print(f"Reconcile upstream onboarding warning for {lcode}: {rec_err}")
+            if repaired_any:
+                emps = client.get_employees()
+        except Exception as rec_outer_err:
+            print(f"Upstream onboarding reconciliation warning: {rec_outer_err}")
+
         emp_count = upsert_employees(emps, source='upstream', preserve_existing_dept=False, merge_areas=False)
         set_meta('last_upstream_emp_sync', now_iso)
 
@@ -1106,8 +1137,11 @@ def process_pending_upstream_onboarding(client):
                     )
                     conn.commit()
                     synced += 1
-            except Exception:
-                break
+                else:
+                    print(f"Pending upstream onboarding failed for {r['emp_code']}: {res.get('error')}")
+            except Exception as err:
+                print(f"Pending upstream onboarding error for {r['emp_code']}: {err}")
+                continue
         return synced
     finally:
         conn.close()
@@ -1268,8 +1302,11 @@ def save_employee_and_door_access(
                 'first_name': first_name,
                 'last_name': last_name,
                 'department': department,
+                'position': position,
                 'card_no': card_str,
                 'mobile': mobile,
+                'email': email,
+                'hire_date': hire_date,
                 'dev_privilege': privilege,
                 'areas': target_machines
             })
@@ -1439,10 +1476,9 @@ def save_employee_and_door_access(
                         queue_adms_command(dev['sn'], f"DATA DELETE USERINFO PIN={emp_code}")
 
     now_iso = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
-    any_failed = any(not v.get('success') for v in push_results.values())
     if upstream_result and upstream_result.get('success'):
         up_sync_status = 'synced_upstream'
-    elif any_failed:
+    elif status == 'Active':
         up_sync_status = 'pending_upstream'
     else:
         up_sync_status = 'local_active'
@@ -1470,9 +1506,16 @@ def save_employee_and_door_access(
         'emp_code': emp_code,
         'name': name,
         'department': department,
+        'position': position,
         'areas': target_machines,
         'target_machines': target_machines,
         'device_push_results': push_results,
+        'upstream_sync': {
+            'status': up_sync_status,
+            'success': bool(upstream_result and upstream_result.get('success')),
+            'action': upstream_result.get('action') if isinstance(upstream_result, dict) else None,
+            'error': upstream_result.get('error') if isinstance(upstream_result, dict) else None,
+        },
         'created_at': now_iso
     }
 
@@ -1882,7 +1925,9 @@ def start_background_scheduler(upstream_check_fn, get_client_fn):
                     elif now_ts - last_delta_sync >= 120:
                         do_meta = (now_ts - last_meta_sync >= 1800)
                         sync_from_upstream(cl, days_back=2, sync_metadata=do_meta)
-                        process_pending_upstream_onboarding(cl)
+                        if process_pending_upstream_onboarding(cl) > 0 and not do_meta:
+                            sync_from_upstream(cl, days_back=1, sync_metadata=True)
+                            last_meta_sync = now_ts
                         last_delta_sync = now_ts
                         if do_meta:
                             last_meta_sync = now_ts

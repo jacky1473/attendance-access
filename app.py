@@ -851,7 +851,7 @@ def api_employees_save():
 
         up_client = None
         try:
-            if check_upstream_status().get('online'):
+            if check_upstream_status(force=True).get('online'):
                 up_client = get_client()
         except Exception:
             up_client = None
@@ -875,6 +875,15 @@ def api_employees_save():
             record_history=True,
             upstream_client=up_client
         )
+        # Keep in-memory & disk employee cache in sync immediately
+        try:
+            local_emps = local_engine.get_local_employees()
+            if emp_code in local_emps:
+                cached_employees[emp_code] = local_emps[emp_code]
+                save_employees_disk_cache(cached_employees)
+        except Exception:
+            pass
+
         push_results = result.get('device_push_results', {})
         any_ok = any(v.get('success') for v in push_results.values())
         all_ok = all(v.get('success') for v in push_results.values()) if push_results else False
@@ -882,6 +891,7 @@ def api_employees_save():
             'success': True,
             'all_devices_ok': all_ok,
             'any_device_ok': any_ok,
+            'upstream_sync': result.get('upstream_sync'),
             'record': result
         })
     except Exception as e:

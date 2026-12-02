@@ -239,10 +239,17 @@ class EasyWDMSClient:
         headers = {'X-Requested-With': 'XMLHttpRequest'}
         employees = {}
 
-        # 1. Active employees
-        r = self._request('GET', f"{self.host}/personnel/api/employees/?page_size=1000", headers=headers, timeout=20)
-        if r.status_code == 200:
-            data = r.json().get('data', [])
+        # 1. Active employees (follow DRF pagination if present)
+        next_url = f"{self.host}/personnel/api/employees/?page_size=1000"
+        visited_urls = set()
+        while next_url and next_url not in visited_urls:
+            visited_urls.add(next_url)
+            r = self._request('GET', next_url, headers=headers, timeout=20)
+            if r.status_code != 200:
+                raise ConnectionError(f"Failed to fetch active employees: HTTP {r.status_code} - {r.text[:200]}")
+
+            payload = r.json()
+            data = payload.get('data', [])
             for item in data:
                 code = str(item.get('emp_code', '')).strip()
                 if not code:
@@ -288,14 +295,23 @@ class EasyWDMSClient:
                     'face_info': face_val or '-',
                     'status': 'Active'
                 }
-        else:
-            raise ConnectionError(f"Failed to fetch active employees: HTTP {r.status_code} - {r.text[:200]}")
 
-        # 2. Resigned employees (for historical lookups)
+            next_url = payload.get('next')
+            if next_url and next_url.startswith('/'):
+                next_url = f"{self.host}{next_url}"
+
+        # 2. Resigned employees (for historical lookups, paginated)
         try:
-            r_res = self._request('GET', f"{self.host}/personnel/resign/table/?page=1&limit=500", headers=headers, timeout=20)
-            if r_res.status_code == 200:
-                data = r_res.json().get('data', [])
+            page = 1
+            limit = 500
+            while page <= 20:
+                r_res = self._request('GET', f"{self.host}/personnel/resign/table/?page={page}&limit={limit}", headers=headers, timeout=20)
+                if r_res.status_code != 200:
+                    break
+                res_json = r_res.json()
+                data = res_json.get('data', [])
+                if not data:
+                    break
                 for item in data:
                     code = str(item.get('emp_code', '')).strip()
                     if code and code not in employees:
@@ -323,6 +339,10 @@ class EasyWDMSClient:
                             'face_info': '-',
                             'status': 'Resigned'
                         }
+                total_res = int(res_json.get('count') or 0)
+                if len(data) < limit or (total_res and page * limit >= total_res):
+                    break
+                page += 1
         except Exception:
             pass
 
@@ -342,9 +362,54 @@ class EasyWDMSClient:
             return r.json().get('data', [])
         return []
 
+    def get_positions(self):
+        headers = {'X-Requested-With': 'XMLHttpRequest'}
+        r = self._request('GET', f"{self.host}/personnel/api/positions/?page_size=200", headers=headers, timeout=15)
+        if r.status_code == 200:
+            data = r.json().get('data', [])
+            if data:
+                return data
+        r2 = self._request('GET', f"{self.host}/personnel/position/table/?page=1&limit=200", headers=headers, timeout=15)
+        if r2.status_code == 200:
+            return r2.json().get('data', [])
+        return []
+
+    def _find_upstream_employee_by_code(self, emp_code):
+        """Find employee on easyWDMS list API, falling back to recent transactions if hidden by missing position."""
+        headers = {'X-Requested-With': 'XMLHttpRequest'}
+        r_find = self._request(
+            'GET', f"{self.host}/personnel/api/employees/?emp_code={urllib.parse.quote(emp_code)}",
+            headers=headers, timeout=15
+        )
+        if r_find.status_code == 200:
+            for row in r_find.json().get('data', []):
+                if str(row.get('emp_code') or '').strip() == emp_code:
+                    return row, True
+
+        # Fallback: if employee exists on easyWDMS with position=None, /personnel/api/employees/ excludes it,
+        # but recent transactions include the internal `emp` id so we can fetch and repair it directly.
+        try:
+            r_tx = self._request(
+                'GET', f"{self.host}/iclock/api/transactions/?emp_code={urllib.parse.quote(emp_code)}&page_size=1",
+                headers=headers, timeout=15
+            )
+            if r_tx.status_code == 200:
+                for tx in r_tx.json().get('data', []):
+                    if str(tx.get('emp_code') or '').strip() == emp_code and tx.get('emp'):
+                        r_emp = self._request(
+                            'GET', f"{self.host}/personnel/api/employees/{tx['emp']}/",
+                            headers=headers, timeout=15
+                        )
+                        if r_emp.status_code == 200:
+                            return r_emp.json(), False
+        except Exception:
+            pass
+        return None, False
+
     def upsert_employee_upstream(self, emp_data):
         """
-        Creates or updates an employee (including multi-door area access) on the original easyWDMS portal.
+        Creates or updates an employee (including department, position & multi-door area access)
+        on the original easyWDMS portal, then verifies the employee is visible in the portal list API.
         """
         if not self.is_logged_in:
             self.login()
@@ -373,41 +438,68 @@ class EasyWDMSClient:
             if aid is not None and aid not in area_ids:
                 area_ids.append(aid)
 
-        # Resolve department & position IDs (fallback to first available)
+        # Resolve department ID (fallback to first available)
         dept_id = None
         dept_target = (emp_data.get('department') or '').strip().upper()
         depts = self.get_departments()
-        for d in depts:
-            if (d.get('dept_name') or '').strip().upper() == dept_target:
-                dept_id = d.get('id')
-                break
+        if dept_target and dept_target != '-':
+            for d in depts:
+                if (d.get('dept_name') or '').strip().upper() == dept_target:
+                    dept_id = d.get('id')
+                    break
         if dept_id is None and depts:
             dept_id = depts[0].get('id')
 
-        # Check if employee already exists on original portal
-        r_find = self._request(
-            'GET', f"{self.host}/personnel/api/employees/?emp_code={urllib.parse.quote(emp_code)}",
-            headers={'X-Requested-With': 'XMLHttpRequest'}, timeout=15
-        )
-        existing = None
-        if r_find.status_code == 200:
-            for row in r_find.json().get('data', []):
-                if str(row.get('emp_code') or '').strip() == emp_code:
-                    existing = row
+        # Resolve position ID (fallback to first available; easyWDMS hides employees with position=None)
+        pos_id = None
+        pos_target = (emp_data.get('position') or '').strip().upper()
+        positions = self.get_positions()
+        if pos_target and pos_target != '-':
+            for p in positions:
+                if (p.get('position_name') or '').strip().upper() == pos_target:
+                    pos_id = p.get('id')
                     break
+        if pos_id is None and positions:
+            pos_id = positions[0].get('id')
 
+        existing, _ = self._find_upstream_employee_by_code(emp_code)
+
+        def _clean_opt(val):
+            s = str(val or '').strip()
+            return None if (not s or s in ('-', 'N/A', 'n/a', 'None', 'null')) else s
+
+        first_nm = _clean_opt(emp_data.get('first_name')) or _clean_opt(emp_data.get('name')) or emp_code
         payload = {
             'emp_code': emp_code,
-            'first_name': (emp_data.get('first_name') or emp_data.get('name') or emp_code).strip(),
-            'last_name': (emp_data.get('last_name') or '').strip() or None,
-            'card_no': (emp_data.get('card_no') or '').strip() or None,
-            'mobile': (emp_data.get('mobile') or '').strip() or None,
+            'first_name': first_nm,
+            'last_name': _clean_opt(emp_data.get('last_name')),
+            'card_no': _clean_opt(emp_data.get('card_no') or emp_data.get('card')),
+            'mobile': _clean_opt(emp_data.get('mobile')),
             'dev_privilege': int(emp_data.get('dev_privilege') or 0),
         }
+        email_val = _clean_opt(emp_data.get('email'))
+        if email_val:
+            payload['email'] = email_val
+        hire_val = _clean_opt(emp_data.get('hire_date'))
+        if hire_val:
+            payload['hire_date'] = hire_val
         if area_ids:
             payload['area'] = area_ids
         if dept_id is not None:
-            payload['department'] = dept_id
+            payload['department'] = int(dept_id) if str(dept_id).isdigit() else dept_id
+        if pos_id is not None:
+            payload['position'] = int(pos_id) if str(pos_id).isdigit() else pos_id
+
+        def _response_ok(resp, valid_codes):
+            if resp.status_code not in valid_codes:
+                return False, None
+            try:
+                j = resp.json()
+                if isinstance(j, dict) and 'code' in j and j.get('code') not in (0, 200, None):
+                    return False, j
+                return True, j
+            except Exception:
+                return True, {}
 
         if existing:
             eid = existing['id']
@@ -415,22 +507,47 @@ class EasyWDMSClient:
                 'PATCH', f"{self.host}/personnel/api/employees/{eid}/",
                 json=payload, headers=headers, timeout=15
             )
-            if r_upd.status_code in (200, 201, 202):
-                return {'success': True, 'action': 'updated', 'id': eid, 'areas_synced': area_ids}
-            return {'success': False, 'error': f"HTTP {r_upd.status_code}: {r_upd.text[:200]}"}
+            ok, resp_j = _response_ok(r_upd, (200, 201, 202))
+            if not ok:
+                return {'success': False, 'error': f"HTTP {r_upd.status_code}: {r_upd.text[:200]}"}
+            action = 'updated'
         else:
             r_new = self._request(
                 'POST', f"{self.host}/personnel/api/employees/",
                 json=payload, headers=headers, timeout=15
             )
-            if r_new.status_code in (200, 201):
-                new_id = None
-                try:
-                    new_id = r_new.json().get('id') or r_new.json().get('data', {}).get('id')
-                except Exception:
-                    pass
-                return {'success': True, 'action': 'created', 'id': new_id, 'areas_synced': area_ids}
-            return {'success': False, 'error': f"HTTP {r_new.status_code}: {r_new.text[:200]}"}
+            ok, resp_j = _response_ok(r_new, (200, 201))
+            if not ok:
+                return {'success': False, 'error': f"HTTP {r_new.status_code}: {r_new.text[:200]}"}
+            eid = None
+            if isinstance(resp_j, dict):
+                eid = resp_j.get('id') or (resp_j.get('data', {}).get('id') if isinstance(resp_j.get('data'), dict) else None)
+            action = 'created'
+
+        # Verify the employee is actually visible in /personnel/api/employees/ list API
+        _, visible = self._find_upstream_employee_by_code(emp_code)
+        if not visible and eid is not None:
+            repair_payload = {}
+            if dept_id is not None:
+                repair_payload['department'] = int(dept_id) if str(dept_id).isdigit() else dept_id
+            if pos_id is not None:
+                repair_payload['position'] = int(pos_id) if str(pos_id).isdigit() else pos_id
+            if repair_payload:
+                self._request(
+                    'PATCH', f"{self.host}/personnel/api/employees/{eid}/",
+                    json=repair_payload, headers=headers, timeout=15
+                )
+                _, visible = self._find_upstream_employee_by_code(emp_code)
+
+        if not visible:
+            return {
+                'success': False,
+                'id': eid,
+                'action': action,
+                'error': 'Employee saved on portal but not visible in employee list API (check department/position).'
+            }
+
+        return {'success': True, 'action': action, 'id': eid, 'areas_synced': area_ids, 'position_id': pos_id}
 
     def fetch_transactions(self, start_date_str, end_date_str, emp_code=None):
         headers = {'X-Requested-With': 'XMLHttpRequest'}
