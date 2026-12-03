@@ -616,6 +616,57 @@
       border: 1px solid var(--border-subtle);
     }
 
+    .btn-punch-inspect {
+      border: 1px solid var(--border-subtle);
+      background: var(--bg-subtle);
+      color: var(--text-main);
+      border-radius: 999px;
+      padding: 3px 9px;
+      font-size: 12px;
+      font-weight: 600;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+
+    .btn-punch-inspect:hover {
+      border-color: var(--brand-accent);
+      color: var(--brand-accent);
+      background: rgba(37, 99, 235, 0.08);
+    }
+
+    .door-punch-cell {
+      min-width: 240px;
+      max-width: 360px;
+      white-space: normal;
+    }
+
+    .door-punch-group {
+      display: flex;
+      align-items: flex-start;
+      gap: 6px;
+      margin-bottom: 4px;
+      font-size: 11.5px;
+      line-height: 1.4;
+    }
+
+    .door-punch-group:last-child {
+      margin-bottom: 0;
+    }
+
+    .door-punch-time-pill {
+      display: inline-block;
+      background: var(--bg-subtle);
+      border: 1px solid var(--border-subtle);
+      border-radius: 4px;
+      padding: 1px 5px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 11px;
+      margin: 1px 2px 1px 0;
+    }
+
     /* Toast Notification */
     .app-toast-container {
       position: fixed;
@@ -1218,6 +1269,12 @@
                 <input type="text" id="tableFilter" class="form-control border-start-0" placeholder="Search rows..." oninput="filterTableRows()">
               </div>
 
+              <!-- Optional All-Door Punches Column Toggle (Hidden by default) -->
+              <button type="button" class="btn btn-sm btn-outline-secondary d-flex align-items-center gap-1" id="btnToggleDoorPunches" onclick="toggleDoorPunchesColumn()" title="Select to show/hide all punches per door">
+                <i class="fa-solid fa-door-open"></i>
+                <span>Door Punches</span>
+              </button>
+
               <!-- Export Tools Dropdown -->
               <div class="dropdown">
                 <button class="btn btn-sm btn-outline-secondary dropdown-toggle d-flex align-items-center gap-1" type="button" data-bs-toggle="dropdown" aria-expanded="false">
@@ -1290,6 +1347,7 @@
                     <th>Machine (IN / OUT)</th>
                     <th onclick="sortTable('duration_minutes')">Duration <i class="fa-solid fa-sort ms-1 small text-muted"></i></th>
                     <th onclick="sortTable('total_punches')" class="text-center">Punches <i class="fa-solid fa-sort ms-1 small text-muted"></i></th>
+                    <th id="thDoorPunches" style="display: none;">All Door Punches</th>
                   </tr>
                 </thead>
                 <tbody id="tableBody"></tbody>
@@ -1676,6 +1734,30 @@
     </div>
   </div>
 
+  <!-- All-Door Punches Detail Modal (Shown only on icon/row click) -->
+  <div class="modal fade" id="doorPunchesModal" tabindex="-1" aria-labelledby="doorPunchesModalLabel" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered modal-lg modal-dialog-scrollable">
+      <div class="modal-content shadow-lg border-0" style="border-radius: var(--radius-md); overflow: hidden;">
+        <div class="modal-header border-bottom py-3" style="background: var(--bg-subtle);">
+          <div class="d-flex align-items-center gap-2">
+            <div class="brand-logo-icon" style="width: 36px; height: 36px; font-size: 1rem; background: rgba(37,99,235,0.1); color: var(--brand-accent);">
+              <i class="fa-solid fa-door-open"></i>
+            </div>
+            <div>
+              <h5 class="modal-title fw-bold fs-6 mb-0" id="doorPunchesModalLabel">All Punches by Door</h5>
+              <div class="text-muted small" id="doorPunchesModalSub" style="font-size: 11.5px;">--</div>
+            </div>
+          </div>
+          <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+        </div>
+        <div class="modal-body p-4" id="doorPunchesModalBody"></div>
+        <div class="modal-footer border-top py-2 px-4" style="background: var(--bg-subtle);">
+          <button type="button" class="btn btn-sm btn-secondary" data-bs-dismiss="modal">Close</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- Full-Screen Client License Activation Lock Overlay -->
   <div id="licenseLockOverlay" style="display: none; position: fixed; inset: 0; z-index: 2050; background: rgba(15, 23, 42, 0.88); backdrop-filter: blur(10px); overflow-y: auto;">
     <div class="container min-vh-100 d-flex align-items-center justify-content-center py-4">
@@ -1906,6 +1988,7 @@
     let filteredRecords = [];
     let currentStatusFilter = 'all'; // 'all', 'present', 'single', 'absent'
     let currentViewMode = window.innerWidth < 768 ? 'cards' : 'table';
+    let showDoorPunchesCol = false; // Only show all-door punches column when user selects it
     let upstreamOnline = null; // null = unknown, true = connected, false = down
     
     // Pagination & Sorting state
@@ -2672,7 +2755,8 @@
             r.day.toLowerCase().includes(search) ||
             (r.in_terminal && r.in_terminal.toLowerCase().includes(search)) ||
             (r.out_terminal && r.out_terminal.toLowerCase().includes(search)) ||
-            (r.department && r.department.toLowerCase().includes(search));
+            (r.department && r.department.toLowerCase().includes(search)) ||
+            (showDoorPunchesCol && r.door_punches && Object.keys(r.door_punches).some(d => d.toLowerCase().includes(search)));
           if (!match) return false;
         }
 
@@ -2737,10 +2821,122 @@
       });
     }
 
+    function toggleDoorPunchesColumn() {
+      showDoorPunchesCol = !showDoorPunchesCol;
+      const btn = document.getElementById('btnToggleDoorPunches');
+      if (btn) {
+        btn.classList.toggle('btn-primary', showDoorPunchesCol);
+        btn.classList.toggle('btn-outline-secondary', !showDoorPunchesCol);
+      }
+      const th = document.getElementById('thDoorPunches');
+      if (th) th.style.display = showDoorPunchesCol ? '' : 'none';
+      if (currentViewMode === 'table') renderTableRows();
+      else renderCardRows();
+    }
+
+    function formatDoorPunchesSummaryHtml(r) {
+      const dp = r.door_punches || {};
+      const doors = Object.keys(dp);
+      if (doors.length === 0) {
+        return '<span class="text-muted small">No punches</span>';
+      }
+      return doors.map(door => {
+        const times = dp[door] || [];
+        const timePills = times.map(t => `<span class="door-punch-time-pill">${escapeHtml(t)}</span>`).join('');
+        return `
+          <div class="door-punch-group">
+            <div class="flex-shrink-0">${renderTerminalBadge(door)} <span class="badge bg-secondary-subtle text-secondary-emphasis rounded-pill ms-1">${times.length}</span></div>
+            <div class="d-flex flex-wrap">${timePills}</div>
+          </div>
+        `;
+      }).join('');
+    }
+
+    function formatDoorPunchesPlainText(r) {
+      const dp = r.door_punches || {};
+      const doors = Object.keys(dp);
+      if (doors.length === 0) return 'No punches';
+      return doors.map(d => `${d} (${dp[d].length}): ${dp[d].join(', ')}`).join(' | ');
+    }
+
+    function openDoorPunchesModal(empCode, dateStr) {
+      const r = processedRecords.find(x => String(x.emp_code) === String(empCode) && x.date === dateStr);
+      if (!r) return;
+
+      document.getElementById('doorPunchesModalLabel').textContent = `${r.name} (#${r.emp_code}) — Door Punches`;
+      document.getElementById('doorPunchesModalSub').textContent = `${r.date} (${r.day}) • Total across all doors: ${r.all_doors_total_punches ?? r.total_punches}`;
+
+      const dp = r.door_punches || {};
+      const doors = Object.keys(dp);
+      const timeline = r.all_punches_timeline || [];
+
+      let html = `
+        <div class="d-flex flex-wrap gap-2 mb-3">
+          <span class="badge bg-primary-subtle text-primary px-3 py-2">
+            <i class="fa-solid fa-fingerprint me-1"></i> Total (All Doors): <b>${r.all_doors_total_punches ?? r.total_punches}</b>
+          </span>
+          <span class="badge bg-secondary-subtle text-secondary-emphasis px-3 py-2">
+            Selected Filter Punches: <b>${r.total_punches}</b>
+          </span>
+          <span class="badge bg-light text-dark border px-3 py-2">
+            Doors Used: <b>${doors.length}</b>
+          </span>
+        </div>
+      `;
+
+      if (doors.length === 0) {
+        html += `<div class="text-center text-muted py-4"><i class="fa-regular fa-circle-xmark fa-2x mb-2 opacity-50"></i><div>No punches recorded on any biometric door for this date.</div></div>`;
+      } else {
+        html += `<div class="row g-2 mb-3">`;
+        doors.forEach(door => {
+          const times = dp[door] || [];
+          const pills = times.map((t, idx) =>
+            `<span class="door-punch-time-pill px-2 py-1"><span class="text-muted me-1">#${idx + 1}</span>${escapeHtml(t)}</span>`
+          ).join('');
+          html += `
+            <div class="col-12 col-md-6">
+              <div class="p-3 rounded border h-100" style="background: var(--bg-subtle);">
+                <div class="d-flex align-items-center justify-content-between mb-2">
+                  <div>${renderTerminalBadge(door)}</div>
+                  <span class="badge bg-primary rounded-pill">${times.length} punch${times.length === 1 ? '' : 'es'}</span>
+                </div>
+                <div class="d-flex flex-wrap gap-1">${pills}</div>
+              </div>
+            </div>
+          `;
+        });
+        html += `</div>`;
+
+        if (timeline.length > 0) {
+          html += `
+            <div class="border-top pt-3">
+              <div class="small fw-semibold text-muted mb-2"><i class="fa-solid fa-clock-rotate-left me-1"></i> Chronological Punch Sequence (All Doors)</div>
+              <div class="d-flex flex-wrap gap-2">
+                ${timeline.map((item, idx) => `
+                  <div class="d-inline-flex align-items-center gap-1 px-2 py-1 rounded border small" style="background: var(--bg-surface);">
+                    <span class="text-muted fw-semibold">#${idx + 1}</span>
+                    <span class="font-monospace fw-bold">${escapeHtml(item.time)}</span>
+                    ${renderTerminalBadge(item.door)}
+                  </div>
+                `).join('')}
+              </div>
+            </div>
+          `;
+        }
+      }
+
+      document.getElementById('doorPunchesModalBody').innerHTML = html;
+      const modalEl = document.getElementById('doorPunchesModal');
+      bootstrap.Modal.getOrCreateInstance(modalEl).show();
+    }
+
     // Render Table Rows (Paged)
     function renderTableRows() {
       const tbody = document.getElementById('tableBody');
       tbody.innerHTML = '';
+
+      const thDoor = document.getElementById('thDoorPunches');
+      if (thDoor) thDoor.style.display = showDoorPunchesCol ? '' : 'none';
 
       const startIndex = pageSize === 'all' ? 0 : (currentPage - 1) * pageSize;
       const endIndex = pageSize === 'all' ? filteredRecords.length : Math.min(startIndex + pageSize, filteredRecords.length);
@@ -2754,6 +2950,12 @@
 
         const inBadge = renderTerminalBadge(r.in_terminal);
         const outBadge = renderTerminalBadge(r.out_terminal);
+        const allDoorTotal = r.all_doors_total_punches ?? r.total_punches ?? 0;
+        const extraDoorsCount = Math.max(0, allDoorTotal - (r.total_punches || 0));
+        const extraHint = extraDoorsCount > 0 ? `<span class="text-primary" style="font-size:10px;">+${extraDoorsCount}</span>` : '';
+        const doorColTd = showDoorPunchesCol
+          ? `<td class="door-punch-cell">${formatDoorPunchesSummaryHtml(r)}</td>`
+          : '';
 
         tr.innerHTML = `
           <td class="font-monospace fw-bold">#${escapeHtml(r.emp_code)}</td>
@@ -2793,8 +2995,13 @@
             <span class="badge bg-light text-dark border font-monospace px-2 py-1">${r.duration_text}</span>
           </td>
           <td class="text-center">
-            <span class="badge bg-secondary-subtle text-secondary-emphasis rounded-pill">${r.total_punches}</span>
+            <button type="button" class="btn-punch-inspect" onclick="openDoorPunchesModal('${escapeHtml(r.emp_code)}', '${escapeHtml(r.date)}')" title="Click to view all punches across every door (${allDoorTotal} total)">
+              <span>${r.total_punches}</span>
+              ${extraHint}
+              <i class="fa-solid fa-door-open text-muted" style="font-size: 11px;"></i>
+            </button>
           </td>
+          ${doorColTd}
         `;
         tbody.appendChild(tr);
       });
@@ -2854,8 +3061,13 @@
 
             <div class="d-flex align-items-center justify-content-between pt-1 border-top text-muted small">
               <span>Duration: <b class="text-main font-monospace">${r.duration_text}</b></span>
-              <span>Punches: <span class="badge bg-secondary-subtle text-secondary-emphasis">${r.total_punches}</span></span>
+              <button type="button" class="btn-punch-inspect" onclick="openDoorPunchesModal('${escapeHtml(r.emp_code)}', '${escapeHtml(r.date)}')" title="View all punches per door">
+                <span>Punches: ${r.total_punches}</span>
+                ${(r.all_doors_total_punches || 0) > (r.total_punches || 0) ? `<span class="text-primary" style="font-size:10px;">+${r.all_doors_total_punches - r.total_punches}</span>` : ''}
+                <i class="fa-solid fa-door-open text-muted" style="font-size: 11px;"></i>
+              </button>
             </div>
+            ${showDoorPunchesCol ? `<div class="mt-2 pt-2 border-top">${formatDoorPunchesSummaryHtml(r)}</div>` : ''}
           </div>
         `;
         grid.appendChild(col);
@@ -3020,19 +3232,24 @@
       }
 
       const headers = ['Emp Code', 'Employee Name', 'Department', 'Date', 'Day', 'IN Time', 'OUT Time', 'IN Machine', 'OUT Machine', 'Duration', 'Punches'];
-      const rows = filteredRecords.map(r => [
-        r.emp_code,
-        r.name,
-        r.department || '-',
-        r.date,
-        r.day,
-        r.in_time,
-        r.out_time,
-        r.in_terminal,
-        r.out_terminal,
-        r.duration_text,
-        r.total_punches
-      ].join('\t'));
+      if (showDoorPunchesCol) headers.push('All Door Punches');
+      const rows = filteredRecords.map(r => {
+        const cols = [
+          r.emp_code,
+          r.name,
+          r.department || '-',
+          r.date,
+          r.day,
+          r.in_time,
+          r.out_time,
+          r.in_terminal,
+          r.out_terminal,
+          r.duration_text,
+          r.total_punches
+        ];
+        if (showDoorPunchesCol) cols.push(formatDoorPunchesPlainText(r));
+        return cols.join('\t');
+      });
 
       const tsv = [headers.join('\t'), ...rows].join('\n');
 
@@ -3051,19 +3268,24 @@
       }
 
       const headers = ['Emp Code', 'Employee Name', 'Department', 'Date', 'Day', 'IN Time', 'OUT Time', 'IN Machine', 'OUT Machine', 'Duration', 'Punches'];
-      const rows = filteredRecords.map(r => [
-        `"${r.emp_code}"`,
-        `"${r.name}"`,
-        `"${r.department || '-'}"`,
-        `"${r.date}"`,
-        `"${r.day}"`,
-        `"${r.in_time}"`,
-        `"${r.out_time}"`,
-        `"${r.in_terminal}"`,
-        `"${r.out_terminal}"`,
-        `"${r.duration_text}"`,
-        r.total_punches
-      ].join(','));
+      if (showDoorPunchesCol) headers.push('All Door Punches');
+      const rows = filteredRecords.map(r => {
+        const cols = [
+          `"${r.emp_code}"`,
+          `"${r.name}"`,
+          `"${r.department || '-'}"`,
+          `"${r.date}"`,
+          `"${r.day}"`,
+          `"${r.in_time}"`,
+          `"${r.out_time}"`,
+          `"${r.in_terminal}"`,
+          `"${r.out_terminal}"`,
+          `"${r.duration_text}"`,
+          r.total_punches
+        ];
+        if (showDoorPunchesCol) cols.push(`"${formatDoorPunchesPlainText(r).replace(/"/g, '""')}"`);
+        return cols.join(',');
+      });
 
       const csvContent = "data:text/csv;charset=utf-8," + [headers.join(','), ...rows].join('\n');
       const encodedUri = encodeURI(csvContent);

@@ -53,6 +53,66 @@ def safe_emp_sort_key(c):
     return (0, int(c_str)) if c_str.isdigit() else (1, c_str)
 
 
+DEFAULT_SN_DOOR_MAP = {
+    'TDBD254200096': 'MAIN1',
+    'TDBD241101196': 'MAIN 2',
+    'TDBD242100172': 'E & TELESALES',
+    'TDBD241100793': 'E & CEASED',
+}
+
+DOOR_DISPLAY_ORDER = ['MAIN1', 'MAIN 2', 'E & TELESALES', 'E & CEASED']
+
+
+def resolve_door_name(t, sn_alias_map=None):
+    """Resolves a transaction to its canonical door/terminal name."""
+    sn = (t.get('terminal_sn') or '').strip().upper()
+    if sn_alias_map and sn in sn_alias_map and sn_alias_map[sn]:
+        return str(sn_alias_map[sn]).strip()
+    if sn in DEFAULT_SN_DOOR_MAP:
+        return DEFAULT_SN_DOOR_MAP[sn]
+
+    alias = (t.get('terminal_alias') or '').strip()
+    area = (t.get('area_alias') or '').strip()
+    if alias and alias.upper() not in ('AUTO ADD', 'CMSAE', '-'):
+        return alias
+    if area and area != '-':
+        return area
+    return alias or sn or 'Unknown'
+
+
+def _build_door_punches_info(raw_punches):
+    """Builds per-door punch lists and chronological timeline for one employee/day."""
+    if not raw_punches:
+        return {
+            'door_punches': {},
+            'all_punches_timeline': [],
+            'all_doors_total_punches': 0,
+        }
+
+    ordered = sorted(raw_punches, key=lambda x: x['datetime'])
+    by_door = defaultdict(list)
+    timeline = []
+    for p in ordered:
+        door = p['door']
+        t_str = p['time']
+        by_door[door].append(t_str)
+        timeline.append({'time': t_str, 'door': door})
+
+    def door_sort_key(name):
+        upper = name.upper()
+        for idx, known in enumerate(DOOR_DISPLAY_ORDER):
+            if upper == known:
+                return (0, idx, upper)
+        return (1, 0, upper)
+
+    sorted_by_door = {k: by_door[k] for k in sorted(by_door.keys(), key=door_sort_key)}
+    return {
+        'door_punches': sorted_by_door,
+        'all_punches_timeline': timeline,
+        'all_doors_total_punches': len(timeline),
+    }
+
+
 def is_main_terminal(t):
     """Filter to ensure only MAIN1 and MAIN 2 machines are counted."""
     alias = (t.get('terminal_alias') or '').strip().upper()
@@ -594,26 +654,37 @@ class EasyWDMSClient:
 # ==========================================
 # In-Out Calculation Logic (Clean First-In & Last-Out)
 # ==========================================
-def calculate_in_out(transactions, employees_map, start_date, end_date, single_emp=None, allowed_areas=None):
+def calculate_in_out(transactions, employees_map, start_date, end_date, single_emp=None, allowed_areas=None, sn_alias_map=None):
     """
     Groups transactions by (emp_code, date) and calculates First-In and Last-Out.
     FILTERS: punches from allowed_areas (defaults to MAIN1 & MAIN 2 if allowed_areas is None).
-    Clean report: First-IN & Last-OUT punches (no salary deduction status or duration penalties).
+    Also captures per-door punch details across all doors for optional display.
     """
     grouped = defaultdict(lambda: defaultdict(list))
-    for t in transactions:
-        # FILTER: check against allowed areas/terminals
-        if not is_terminal_allowed(t, allowed_areas):
-            continue
+    all_doors_grouped = defaultdict(lambda: defaultdict(list))
 
+    for t in transactions:
         code = str(t.get('emp_code', '')).strip()
         punch_dt = t.get('punch_time', '')
         if not code or not punch_dt:
             continue
         date_part, time_part = punch_dt.split(' ', 1)
+        dt_obj = datetime.strptime(punch_dt, '%Y-%m-%d %H:%M:%S')
+        door_name = resolve_door_name(t, sn_alias_map=sn_alias_map)
+
+        all_doors_grouped[code][date_part].append({
+            'time': time_part,
+            'datetime': dt_obj,
+            'door': door_name,
+        })
+
+        # FILTER: check against allowed areas/terminals for attendance IN/OUT
+        if not is_terminal_allowed(t, allowed_areas):
+            continue
+
         grouped[code][date_part].append({
             'time': time_part,
-            'datetime': datetime.strptime(punch_dt, '%Y-%m-%d %H:%M:%S'),
+            'datetime': dt_obj,
             'terminal': t.get('terminal_alias') or t.get('terminal_sn') or '-',
             'area': t.get('area_alias') or '-'
         })
@@ -661,6 +732,7 @@ def calculate_in_out(transactions, employees_map, start_date, end_date, single_e
                     out_term = "---"
                     single_punch_days += 1
 
+                door_info = _build_door_punches_info(all_doors_grouped[emp_code].get(d_str, []))
                 daily_records.append({
                     'emp_code': emp_code,
                     'name': emp_name,
@@ -671,9 +743,11 @@ def calculate_in_out(transactions, employees_map, start_date, end_date, single_e
                     'out_time': out_time,
                     'in_terminal': in_term,
                     'out_terminal': out_term,
-                    'total_punches': punch_count
+                    'total_punches': punch_count,
+                    **door_info
                 })
             else:
+                door_info = _build_door_punches_info(all_doors_grouped[emp_code].get(d_str, []))
                 daily_records.append({
                     'emp_code': emp_code,
                     'name': emp_name,
@@ -684,7 +758,8 @@ def calculate_in_out(transactions, employees_map, start_date, end_date, single_e
                     'out_time': "---",
                     'in_terminal': "---",
                     'out_terminal': "---",
-                    'total_punches': 0
+                    'total_punches': 0,
+                    **door_info
                 })
 
         summary_records[emp_code] = {
@@ -726,6 +801,7 @@ def calculate_in_out(transactions, employees_map, start_date, end_date, single_e
                     out_term = "---"
                     emp_stats[emp_code]['single'] += 1
 
+                door_info = _build_door_punches_info(all_doors_grouped[emp_code].get(d_str, []))
                 daily_records.append({
                     'emp_code': emp_code,
                     'name': emp_name,
@@ -736,7 +812,8 @@ def calculate_in_out(transactions, employees_map, start_date, end_date, single_e
                     'out_time': out_time,
                     'in_terminal': in_term,
                     'out_terminal': out_term,
-                    'total_punches': punch_count
+                    'total_punches': punch_count,
+                    **door_info
                 })
 
             summary_records[emp_code] = {

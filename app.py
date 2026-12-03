@@ -478,6 +478,18 @@ def _fetch_attendance_data(start_date_str, end_date_str, emp_code=None):
     return company_label, local_emps, local_tx, 'local_failover', failover_reason
 
 
+def _get_sn_alias_map():
+    """Returns uppercase SN -> door alias mapping from configured local devices."""
+    try:
+        return {
+            str(d.get('sn') or '').strip().upper(): d.get('alias')
+            for d in local_engine.get_devices()
+            if d.get('sn') and d.get('alias')
+        }
+    except Exception:
+        return {}
+
+
 @app.route('/api/preview', methods=['POST'])
 def api_preview():
     try:
@@ -520,7 +532,8 @@ def api_preview():
                 single_emp = {'emp_code': emp_code, 'name': f"Employee {emp_code}", 'department': '-'}
 
         daily_records, summary_records = calculate_in_out(
-            transactions, emps, start_date, end_date, single_emp=single_emp, allowed_areas=allowed_areas
+            transactions, emps, start_date, end_date,
+            single_emp=single_emp, allowed_areas=allowed_areas, sn_alias_map=_get_sn_alias_map()
         )
 
         # Aggregate stats (Clean present / single punches, no salary penalty metrics)
@@ -589,7 +602,8 @@ def api_export():
                 single_emp = {'emp_code': emp_code, 'name': f"Employee {emp_code}", 'department': '-'}
 
         daily_records, summary_records = calculate_in_out(
-            transactions, emps, start_date, end_date, single_emp=single_emp, allowed_areas=allowed_areas
+            transactions, emps, start_date, end_date,
+            single_emp=single_emp, allowed_areas=allowed_areas, sn_alias_map=_get_sn_alias_map()
         )
 
         s_str = start_date.strftime('%Y%m%d')
